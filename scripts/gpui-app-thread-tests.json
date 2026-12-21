@@ -40,6 +40,9 @@
       "the_pages_escape_closes_little_ardia_once_back_hides_its_ask_behind_a_new_tab",
       "the_pages_escape_closes_little_ardia_without_waiting_on_a_busy_bridge"
     ],
+    "crates/ardia-app/src/reconcile.rs": [
+      "back_during_a_profile_switch_only_returns_to_the_opener_with_empty_history"
+    ],
     "crates/ardia-app/src/shell/menu/tests.rs": [
       "sync_menu_defers_while_native_menu_tracks_and_flushes_after_end",
       "sync_menu_skips_scroll_progress_ticks_and_updates_on_real_changes"

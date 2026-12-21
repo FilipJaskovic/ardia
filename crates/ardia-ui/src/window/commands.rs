@@ -77,6 +77,13 @@ impl BrowserWindowView {
         if incognito || self.state.profile(profile.as_str()).is_none() {
             return;
         }
+        if profile != self.shown_profile {
+            self.follow_profile(
+                &profile,
+                crate::sidebar::motion_clock::now(),
+                !self.reduce_motion(cx),
+            );
+        }
         self.dispatch(
             Action::SwitchProfile {
                 window: self.window_id.clone(),

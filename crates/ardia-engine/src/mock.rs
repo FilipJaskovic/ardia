@@ -1039,6 +1039,13 @@ impl MockBrowserEngine {
         Ok(())
     }
 
+    pub fn lose_navigation_report(&self, tab: EngineTabId) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let info = &mut state.tab(tab)?.info;
+        (info.url, info.can_go_back) = (String::new(), false);
+        Ok(())
+    }
+
     pub fn lose_page_zoom_report(&self, tab: EngineTabId, zoom: f64) -> EngineResult<()> {
         self.state.lock().tab(tab)?.info.zoom_factor = zoom;
         Ok(())

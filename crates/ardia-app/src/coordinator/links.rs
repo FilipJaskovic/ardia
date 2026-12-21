@@ -124,7 +124,11 @@ impl AppCoordinator {
         if url.is_empty() {
             return true;
         }
-        self.bridge.lock().leave_engine_new_tab(tab);
+        {
+            let mut bridge = self.bridge.lock();
+            bridge.profile_waits.clear_shortcuts(tab);
+            bridge.leave_engine_new_tab(tab);
+        }
         if let Some(page) = ardia_ui::InternalPage::of(url) {
             self.show_internal_page(tab, &page);
             return true;
@@ -548,16 +552,15 @@ impl AppCoordinator {
         }
     }
 
-    pub(super) fn note_leaving_new_tab(&self, tab: &TabId) {
-        let from_new_tab = self
-            .store
-            .snapshot()
-            .tab(tab.as_str())
-            .is_some_and(|t| t.url.is_empty());
+    pub(super) fn note_navigation_origin(&self, from: &ardia_state::tabs::Tab) {
         let mut bridge = self.bridge.lock();
-        let runtime = bridge.runtime_mut(tab);
+        if bridge.tabs.by_left(&from.id).is_none() && from.live.navigation.is_none() {
+            let origin = bridge.profile_waits.navigation_origin(from);
+            bridge.runtime_mut(&from.id).engine.slide_origin = origin;
+        }
+        let runtime = bridge.runtime_mut(&from.id);
         let shown = runtime.new_tab_shown.take().is_some();
-        runtime.back_to_new_tab |= from_new_tab || shown;
+        runtime.back_to_new_tab |= from.url.is_empty() || shown;
     }
 
     pub(super) fn show_new_tab_behind(&self, tab: &TabId) -> bool {

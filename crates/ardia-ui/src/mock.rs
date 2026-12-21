@@ -19,6 +19,7 @@ use ardia_theme::IconTheme;
 use gpui::{AnyWindowHandle, Image};
 use parking_lot::Mutex;
 
+use crate::content::nav_buttons;
 use crate::host::{
     CastCommand, ClearBrowsingData, Confirmation, HostCommand, HostTabView, ImportCommand,
     NativeMenuItem, PageCommand, PageEngineCommand, UiHost, UpdateCommand, UtilityWindowKind,
@@ -1807,6 +1808,7 @@ impl UiHost for MockUiHost {
             HostCommand::SleepTabsFromMenu(tabs) => self.dispatch(Action::SleepTabs { tabs }),
             HostCommand::Navigate(window, tab, input) => self.navigate(window, tab, input),
             HostCommand::GoBack(tab) => self.record(HostCall::Back(tab)),
+            HostCommand::BackToOpener(tab) => nav_buttons::close_to_opener(self, tab),
             HostCommand::GoForward(tab) => self.record(HostCall::Forward(tab)),
             HostCommand::Reload(tab, ignore_cache) => self.record(HostCall::Reload {
                 tab,

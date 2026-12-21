@@ -1567,20 +1567,7 @@ impl BrowserWindowView {
                 }
             }
             Msg::CloseTab(tab) => {
-                if self.state.split_of(tab.as_str()).is_some() {
-                    ardia_telemetry::counts::count("split_pane_closes");
-                }
-                let last_closes_window = self
-                    .state
-                    .pointer_close_closes_window(std::slice::from_ref(&tab));
-                self.dispatch(
-                    Action::CloseTabs {
-                        tabs: vec![tab],
-                        last_closes_window,
-                    },
-                    window,
-                    cx,
-                )
+                self.dispatch(crate::msg::close_tab_action(&self.state, tab), window, cx)
             }
             Msg::PressTabClose(tab) => {
                 if ardia_state::closed::is_closed_pin(&self.state, &tab) {
