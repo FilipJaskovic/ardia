@@ -1757,8 +1757,7 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 .find(|attached| attached.id == id)
             {
                 let had_transform = attached.placement.is_none_or(|old| old.layer.is_some());
-                attached.placement = placement;
-                attached.background = background;
+                let was_square = attached.corners == CornerShape::Square;
                 attached.placed_while_away = !attached.is_in_container();
                 let was_warming = attached.warming;
                 attached.warming = still_warming(was_warming, placement.as_ref());
@@ -1795,13 +1794,18 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                     _ => WarpJob::Keep,
                 };
                 attached.warp.dirty = false;
+                let paint = (attached.placement.is_none()
+                    || attached.background != background
+                    || was_square != square)
+                    .then_some((background, square));
+                attached.placement = placement;
+                attached.background = background;
                 placements.push((
                     attached.view.clone(),
                     attached.container.clone(),
                     placement,
-                    background,
+                    paint,
                     corners,
-                    square,
                     woke,
                     had_transform,
                     job,
@@ -1827,9 +1831,7 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
     };
     let placed_any = !placements.is_empty();
     let gpui_frame = layout.gpui_frame;
-    for (view, container, placement, background, corners, square, woke, had_transform, job) in
-        placements
-    {
+    for (view, container, placement, paint, corners, woke, had_transform, job) in placements {
         if woke {
             set_accessibility_hidden(&container, false);
         }
@@ -1848,9 +1850,13 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
                 if let Some(corners) = corners {
                     with_disabled_actions(|| corners.apply(&container));
                 }
-                apply_container_background(&container, background, square);
+                if let Some((background, square)) = paint {
+                    apply_container_background(&container, background, square);
+                }
                 apply_warp_job(&view, &container, &placement, job, gpui_frame);
-                container.setHidden(false);
+                if container.isHidden() {
+                    container.setHidden(false);
+                }
             }
             None => {
                 apply_warp_job(&view, &container, &Placement::HIDDEN, job, gpui_frame);
@@ -2086,14 +2092,18 @@ pub(super) fn wake_behind(
         });
         let view = target.view.clone();
         let container = target.container.clone();
+        let paint = (target.background, target.corners == CornerShape::Square);
         let gpui_view = lock.native_view.as_ptr();
         lock.native_views.stacked.clear();
         lock.native_views.drew_since_pointer_check = true;
         lock.deferred_presents
             .revise_layouts(|layout| layout.forget_placement(id));
-        (gpui_view, view, container, behind_ptr, placement, corners)
+        (
+            gpui_view, view, container, behind_ptr, placement, corners, paint,
+        )
     };
-    let (gpui_view, view, container, behind_ptr, placement, corners) = prepared;
+    let (gpui_view, view, container, behind_ptr, placement, corners, (background, square)) =
+        prepared;
     unsafe {
         let content_view: *mut NSView = msg_send![gpui_view, superview];
         if let Some(content_view) = content_view.as_ref() {
@@ -2124,6 +2134,7 @@ pub(super) fn wake_behind(
     if let Some(corners) = corners {
         with_disabled_actions(|| corners.apply(&container));
     }
+    apply_container_background(&container, background, square);
     set_accessibility_hidden(&container, true);
     container.setHidden(false);
     true
@@ -2689,7 +2700,6 @@ impl CornerShape {
         };
         let continuous = objc2_foundation::ns_string!("continuous");
         unsafe {
-            let _: () = msg_send![&*layer, setOpaque: Bool::new(self == Self::Square)];
             let (radius, corners, mask) = match self {
                 Self::Square => (0., 15, None),
                 Self::Rounded { radius, corners } => (radius, corners, None),
@@ -2922,12 +2932,13 @@ fn update_corner_radius(
         });
         (attached.corners != corners && attached.placement.is_some()).then(|| {
             attached.corners = corners;
-            (attached.container.clone(), corners)
+            (attached.container.clone(), corners, attached.background)
         })
     };
-    if let Some((container, corners)) = change {
+    if let Some((container, corners, background)) = change {
         window_state.lock().native_views.drew_since_pointer_check = true;
         with_disabled_actions(|| corners.apply(&container));
+        apply_container_background(&container, background, corners == CornerShape::Square);
     }
 }
 
@@ -4538,6 +4549,23 @@ mod tests {
             stack_glass_over_material(&scene),
             ["material", "first group"]
         );
+    }
+
+    #[test]
+    fn square_corners_cannot_make_a_translucent_page_opaque() {
+        let container = new_container();
+        let layer: Retained<AnyObject> = unsafe { msg_send![&*container, layer] };
+        let opaque = || unsafe {
+            let value: Bool = msg_send![&*layer, isOpaque];
+            value.as_bool()
+        };
+        for background in [None, Some(gpui::rgba(0xffffff80))] {
+            apply_container_background(&container, background, false);
+            with_disabled_actions(|| CornerShape::Square.apply(&container));
+            assert!(!opaque());
+        }
+        apply_container_background(&container, Some(gpui::rgb(0xffffff)), true);
+        assert!(opaque());
     }
 
     #[test]

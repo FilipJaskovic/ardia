@@ -59,6 +59,7 @@ pub struct Pager {
     index: usize,
     wheel: WheelBurst,
     own_switch: Option<ProfileId>,
+    last_slide_frame: Option<Instant>,
 }
 
 impl Default for Pager {
@@ -70,6 +71,7 @@ impl Default for Pager {
             index: 0,
             wheel: profile_wheel(),
             own_switch: None,
+            last_slide_frame: None,
         }
     }
 }
@@ -81,6 +83,7 @@ impl Pager {
             self.profile = Some(profile.clone());
             self.pages = None;
             self.swipe.reset(0.0);
+            self.last_slide_frame = None;
             return 0.0;
         };
         self.index = index;
@@ -91,12 +94,17 @@ impl Pager {
             if !ours {
                 self.pages = None;
                 self.swipe.reset(index as f32);
+                self.last_slide_frame = None;
             }
         }
         if self.swipe.idle() && (self.swipe.last_position() - index as f32).abs() > REST {
             self.swipe.place(index as f32);
         }
-        self.position(now)
+        let position = self.position(now);
+        if self.animating() {
+            self.last_slide_frame = Some(now);
+        }
+        position
     }
 
     pub fn position(&mut self, now: Instant) -> f32 {
@@ -160,6 +168,7 @@ impl Pager {
         self.position(now);
         self.swipe.drop_gesture();
         self.pages = None;
+        self.last_slide_frame = None;
         self.own_switch = Some(profile.clone());
         if animate {
             let velocity = self.swipe.settle_velocity(now);
@@ -301,6 +310,15 @@ pub fn tint_between(order: &[ProfileId], position: f32) -> Option<(ProfileId, Pr
 
 pub fn paging(window: &str) -> bool {
     PAGERS.with(|pagers| pagers.borrow().get(window).is_some_and(Pager::moving))
+}
+
+pub fn slide_frame_age(window: &str) -> Option<Duration> {
+    PAGERS.with_borrow(|pagers| {
+        pagers
+            .get(window)?
+            .last_slide_frame
+            .map(super::motion_clock::since)
+    })
 }
 
 pub fn settling(window: &str) -> bool {
