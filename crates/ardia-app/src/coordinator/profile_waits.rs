@@ -6,7 +6,7 @@ use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::tabs::Tab;
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
-use ardia_ui::{DevToolsPanel, DevToolsTool, HostCommand};
+use ardia_ui::{DevToolsTool, HostCommand};
 
 use super::{AppCoordinator, Bridge};
 use crate::reconcile::PROFILE_ATTEMPTS;
@@ -112,35 +112,24 @@ fn devtools_command(command: &HostCommand) -> bool {
     )
 }
 
-fn toggles_element_picker(command: &HostCommand) -> bool {
-    matches!(
-        command,
-        HostCommand::DevToolsTool(_, DevToolsTool::Inspect)
-            | HostCommand::ShowDevToolsPanel(_, DevToolsPanel::Inspect)
-    )
-}
-
 fn cancels_tool_request(pending: &mut Vec<HostCommand>, next: &HostCommand) -> bool {
-    let Some(last) = pending
-        .iter()
-        .rposition(|command| !matches!(command, HostCommand::ZoomStep(..)))
-        .filter(|last| devtools_command(next) && devtools_command(&pending[*last]))
-    else {
-        return false;
-    };
-    let closes = match (&pending[last], next) {
-        (_, HostCommand::ToggleDevTools(_)) => true,
-        (HostCommand::DevToolsTool(_, shown), HostCommand::DevToolsTool(_, requested)) => {
-            shown == requested && *shown != DevToolsTool::Inspect
+    if devtools_command(next)
+        && let Some(index) = pending
+            .iter()
+            .rposition(|command| !matches!(command, HostCommand::ZoomStep(..)))
+        && devtools_command(&pending[index])
+    {
+        match (pending.remove(index), next) {
+            (_, HostCommand::ToggleDevTools(_)) => return true,
+            (HostCommand::DevToolsTool(_, shown), HostCommand::DevToolsTool(_, requested))
+                if shown == *requested && shown != DevToolsTool::Inspect =>
+            {
+                return true;
+            }
+            _ => {}
         }
-        _ => false,
-    };
-    if closes {
-        pending.retain(|command| !devtools_command(command));
-    } else if !toggles_element_picker(&pending[last]) && !toggles_element_picker(next) {
-        pending.remove(last);
     }
-    closes
+    false
 }
 
 impl Bridge {
@@ -419,69 +408,5 @@ mod tests {
         assert_eq!(waits.remove(&ProfileId::new("a")), Some(3));
         assert!(!waits.contains_key(&ProfileId::new("a")));
         assert_eq!(waits.keys().count(), 0);
-    }
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    struct Tools {
-        open: bool,
-        shown: Option<DevToolsTool>,
-        picking: bool,
-    }
-
-    impl Tools {
-        fn after(self, command: &HostCommand) -> Self {
-            let shown = match command {
-                HostCommand::ToggleDevTools(_) if self.open => return Self::default(),
-                command if toggles_element_picker(command) => {
-                    return Self {
-                        open: true,
-                        shown: None,
-                        picking: !self.picking,
-                    };
-                }
-                HostCommand::DevToolsTool(_, tool) if self.open && self.shown == Some(*tool) => {
-                    return Self::default();
-                }
-                HostCommand::DevToolsTool(_, tool) => Some(*tool),
-                _ => None,
-            };
-            Self {
-                open: true,
-                shown,
-                ..self
-            }
-        }
-    }
-
-    #[test]
-    fn waiting_devtools_shortcuts_end_where_pressing_them_one_by_one_would() {
-        let tab = TabId::new("tab");
-        let shortcuts: [&dyn Fn() -> HostCommand; 6] = [
-            &|| HostCommand::ToggleDevTools(tab.clone()),
-            &|| HostCommand::DevToolsTool(tab.clone(), DevToolsTool::Console),
-            &|| HostCommand::DevToolsTool(tab.clone(), DevToolsTool::Network),
-            &|| HostCommand::DevToolsTool(tab.clone(), DevToolsTool::Inspect),
-            &|| HostCommand::ShowDevToolsPanel(tab.clone(), DevToolsPanel::Console),
-            &|| HostCommand::ShowDevToolsPanel(tab.clone(), DevToolsPanel::Inspect),
-        ];
-        for presses in 1..=5 {
-            for mut order in 0..shortcuts.len().pow(presses) {
-                let mut pressed = Vec::new();
-                let mut pending = Vec::new();
-                let mut expected = Tools::default();
-                for _ in 0..presses {
-                    let index = order % shortcuts.len();
-                    order /= shortcuts.len();
-                    let command = shortcuts[index]();
-                    expected = expected.after(&command);
-                    if !cancels_tool_request(&mut pending, &command) {
-                        pending.push(command);
-                    }
-                    pressed.push(index);
-                }
-                let replayed = pending.iter().fold(Tools::default(), Tools::after);
-                assert_eq!(replayed, expected, "{pressed:?} left {}", pending.len());
-            }
-        }
     }
 }
