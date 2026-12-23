@@ -3967,6 +3967,7 @@ mod little_frame_tests {
 
     #[test]
     fn zoom_during_a_slide_reaches_the_newly_bound_tab() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::sidebar::{motion_clock, pager::with_pager};
 
         let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
@@ -4030,6 +4031,7 @@ mod little_frame_tests {
 
     #[test]
     fn a_webkit_tab_does_not_wait_for_the_chromium_slide_deadline() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::sidebar::{motion_clock, pager::with_pager};
 
         let (app, _engine) = coordinator_with_backend(EngineBackend::Mac);
@@ -4113,6 +4115,7 @@ mod little_frame_tests {
 
     #[test]
     fn back_returns_to_the_opener_while_a_new_child_is_still_opening() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
@@ -4144,6 +4147,7 @@ mod little_frame_tests {
 
     #[test]
     fn back_reads_a_restored_tabs_history_before_the_engine_reports_it() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
@@ -4172,6 +4176,7 @@ mod little_frame_tests {
     fn back_during_a_profile_switch_only_returns_to_the_opener_with_empty_history(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Pressed {
@@ -4319,6 +4324,7 @@ mod little_frame_tests {
 
     #[test]
     fn stop_during_a_cold_switch_stops_the_page_that_lands() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
         type Then = fn(&AppCoordinator, &TabId);
@@ -4361,6 +4367,7 @@ mod little_frame_tests {
 
     #[test]
     fn navigating_before_a_cold_profile_binds_keeps_the_restored_history() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
         #[derive(Debug)]
@@ -4457,6 +4464,7 @@ mod little_frame_tests {
 
     #[test]
     fn rejected_and_slept_navigations_do_not_keep_a_slide_origin() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, _engine) = coordinator_with_backend(EngineBackend::Mac);
         let window = app.store().snapshot().window_order[0].clone();
         let work = create_profile(&app, "Work");
@@ -4495,6 +4503,7 @@ mod little_frame_tests {
 
     #[test]
     fn saved_history_cannot_follow_a_tab_across_profile_moves() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         for move_back in [false, true] {
             let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
             let dir = tempfile::tempdir().unwrap();
@@ -4547,6 +4556,7 @@ mod little_frame_tests {
 
     #[test]
     fn cold_profile_shortcuts_reach_only_the_page_that_lands() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
         #[derive(Debug)]
@@ -4753,6 +4763,7 @@ mod little_frame_tests {
 
     #[test]
     fn a_reversed_slide_skips_the_cold_profile_and_catching_it_cannot_postpone_loading() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::sidebar::pager::{Phase, profile_load_at};
         use ardia_ui::sidebar::{motion_clock, pager::with_pager};
 
