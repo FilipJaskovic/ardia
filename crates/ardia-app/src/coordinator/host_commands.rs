@@ -86,7 +86,11 @@ impl AppCoordinator {
             HostCommand::StopLoading(tab) => {
                 {
                     let mut bridge = self.bridge.lock();
-                    bridge.profile_waits.clear_shortcuts(&tab);
+                    if bridge.tabs.by_left(&tab).is_some() {
+                        bridge.profile_waits.clear_shortcuts(&tab);
+                    } else {
+                        bridge.profile_waits.stop_once_bound(&tab);
+                    }
                     bridge.cancel_reload(&tab);
                 }
                 self.cancel_late_new_tab_page(&tab);

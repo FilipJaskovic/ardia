@@ -8,7 +8,8 @@ use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use ardia_ui::{DevToolsTool, HostCommand};
 
-use super::AppCoordinator;
+use super::{AppCoordinator, Bridge};
+use crate::reconcile::PROFILE_ATTEMPTS;
 use crate::saved_history::HistoryOrigin;
 
 #[derive(Default)]
@@ -42,6 +43,18 @@ impl ProfileWaits {
     pub(crate) fn clear_shortcuts(&mut self, tab: &TabId) {
         if let Some(shortcuts) = self.shortcuts_for(tab) {
             shortcuts.clear();
+        }
+    }
+
+    pub(crate) fn stop_once_bound(&mut self, tab: &TabId) {
+        if let Some(shortcuts) = self.shortcuts_for(tab) {
+            *shortcuts = vec![HostCommand::StopLoading(tab.clone())];
+        }
+    }
+
+    pub(super) fn cancel_stop(&mut self, tab: &TabId) {
+        if let Some(shortcuts) = self.shortcuts_for(tab) {
+            shortcuts.retain(|command| !matches!(command, HostCommand::StopLoading(_)));
         }
     }
 
@@ -79,13 +92,14 @@ struct ProfileSlide {
     shortcuts: Vec<HostCommand>,
 }
 
-fn is_history_command(command: &HostCommand) -> bool {
+fn runs_once_bound(command: &HostCommand) -> bool {
     matches!(
         command,
         HostCommand::GoBack(_)
             | HostCommand::BackToOpener(_)
             | HostCommand::GoForward(_)
             | HostCommand::GoToOffset(..)
+            | HostCommand::StopLoading(_)
     )
 }
 
@@ -118,6 +132,15 @@ fn cancels_tool_request(pending: &mut Vec<HostCommand>, next: &HostCommand) -> b
     false
 }
 
+impl Bridge {
+    pub(crate) fn profile_gave_up(&self, profile: &ProfileId) -> bool {
+        let exhausted = |id: &ProfileId| {
+            self.profile_failures.get(id).copied().unwrap_or(0) >= PROFILE_ATTEMPTS
+        };
+        exhausted(profile) || profile.is_incognito() && exhausted(&profile.incognito_original())
+    }
+}
+
 impl AppCoordinator {
     pub(super) fn route_slide_shortcut(&self, command: HostCommand) -> Option<HostCommand> {
         let tab = match &command {
@@ -142,7 +165,7 @@ impl AppCoordinator {
             return Some(command);
         }
         let ready = page.is_some_and(|page| {
-            is_history_command(&command)
+            runs_once_bound(&command)
                 || devtools_command(&command)
                     && self.engine().is_some_and(|engine| {
                         engine
@@ -157,7 +180,7 @@ impl AppCoordinator {
         if cancels_tool_request(pending, &command) {
             return None;
         }
-        if ready && !pending.iter().any(is_history_command) {
+        if ready && !pending.iter().any(runs_once_bound) {
             return Some(command);
         }
         pending.push(command);
@@ -192,7 +215,7 @@ impl AppCoordinator {
         let now = self.clock_now();
         let mut bridge = self.bridge.lock();
         let profile_opening = bridge.profiles.engine_of(&listed.profile_id).is_none()
-            && !bridge.profile_failures.contains_key(&listed.profile_id);
+            && !bridge.profile_gave_up(&listed.profile_id);
         let restoring = bridge.runtime(tab).engine.pending_restore.is_some();
         if bridge.tabs.by_left(tab).is_some() || !(profile_opening || restoring) {
             return false;
@@ -201,18 +224,20 @@ impl AppCoordinator {
             .active_tab(listed.window_id.as_str())
             .is_some_and(|active| active.id == *tab)
         {
-            let slide = bridge
-                .profile_waits
-                .slides
-                .entry(listed.window_id.clone())
-                .or_insert_with(|| ProfileSlide {
+            let slides = &mut bridge.profile_waits.slides;
+            let deadline = slides
+                .get(&listed.window_id)
+                .filter(|slide| slide.profile == listed.profile_id)
+                .map_or(now, |slide| slide.deadline);
+            slides.insert(
+                listed.window_id.clone(),
+                ProfileSlide {
                     profile: listed.profile_id.clone(),
-                    tab: None,
-                    deadline: now,
-                    shortcuts: Vec::new(),
-                });
-            slide.tab = Some(tab.clone());
-            slide.shortcuts = vec![HostCommand::BackToOpener(tab.clone())];
+                    tab: Some(tab.clone()),
+                    deadline,
+                    shortcuts: vec![HostCommand::BackToOpener(tab.clone())],
+                },
+            );
         }
         true
     }
@@ -306,7 +331,7 @@ impl AppCoordinator {
                     return false;
                 };
                 if window.profile_id != slide.profile
-                    || bridge.profile_failures.contains_key(&slide.profile)
+                    || bridge.profile_gave_up(&slide.profile)
                     || bridge
                         .windows
                         .by_left(id)
@@ -328,7 +353,7 @@ impl AppCoordinator {
                     if bridge.tabs.by_left(tab).is_none() {
                         return bridge.runtime(tab).engine.pending_restore.is_some();
                     }
-                    if let Some(index) = slide.shortcuts.iter().position(is_history_command) {
+                    if let Some(index) = slide.shortcuts.iter().position(runs_once_bound) {
                         traversals.push((tab.clone(), slide.shortcuts.split_off(index)));
                         return true;
                     }
@@ -352,7 +377,7 @@ impl AppCoordinator {
         }
         for (tab, commands) in traversals {
             for command in commands {
-                if is_history_command(&command) {
+                if runs_once_bound(&command) {
                     self.send_host_command(command);
                 } else if let Some(pending) = self.bridge.lock().profile_waits.shortcuts_for(&tab)
                     && !cancels_tool_request(pending, &command)

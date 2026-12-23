@@ -22,7 +22,7 @@ use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 use crate::saved_history::HistoryRestore;
 use placement::{Placement, Refusal, Refused, Slot};
 
-const PROFILE_ATTEMPTS: u32 = 3;
+pub(crate) const PROFILE_ATTEMPTS: u32 = 3;
 const WINDOW_ATTEMPTS: u32 = 2;
 const BLOCKED_RESTORE_CHROME_HOSTS: &[&str] = &[
     "badcastcrash",
@@ -421,10 +421,7 @@ impl AppCoordinator {
         if !state.profiles.contains_key(&original) {
             return true;
         }
-        let bridge = self.bridge.lock();
-        [profile, &original]
-            .into_iter()
-            .any(|id| bridge.profile_failures.get(id).copied().unwrap_or(0) >= PROFILE_ATTEMPTS)
+        self.bridge.lock().profile_gave_up(profile)
     }
 
     fn open_new_windows(
@@ -4181,6 +4178,9 @@ mod little_frame_tests {
             DuringSlide,
             BeforeProfileOpens,
             AfterReturning,
+            BeforeOpenFailsOnce,
+            AfterOpenFailsOnce,
+            AfterSecondSwitch,
         }
         use Pressed::*;
         cx.update(ardia_ui::bind_global_keybindings);
@@ -4191,12 +4191,19 @@ mod little_frame_tests {
             (BeforeProfileOpens, false),
             (AfterReturning, true),
             (AfterReturning, false),
+            (BeforeOpenFailsOnce, true),
+            (BeforeOpenFailsOnce, false),
+            (AfterOpenFailsOnce, true),
+            (AfterOpenFailsOnce, false),
+            (AfterSecondSwitch, true),
+            (AfterSecondSwitch, false),
         ] {
             let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
             let dir = tempfile::tempdir().unwrap();
             engine.set_profile_root(dir.path().to_string_lossy());
             let window = app.store().snapshot().window_order[0].clone();
             let work = create_profile(&app, "Work");
+            let passed = (pressed == AfterSecondSwitch).then(|| create_profile(&app, "Passed"));
             let opener = unbound_page_in(&app, &window, &work, None);
             let tab = app
                 .store()
@@ -4221,16 +4228,24 @@ mod little_frame_tests {
                 });
             }
             let home = app.bridge.lock().window_profiles[&window].clone();
-            let start = if pressed == BeforeProfileOpens {
+            let switch_unseen = || {
                 app.store()
                     .dispatch(Action::SwitchProfile {
                         window: window.clone(),
                         profile: work.clone(),
                     })
                     .unwrap();
-                app.clock_now()
-            } else {
-                begin_cold_switch(&app, &window, &work)
+            };
+            let start = match pressed {
+                BeforeProfileOpens | AfterOpenFailsOnce => {
+                    switch_unseen();
+                    app.clock_now()
+                }
+                _ => begin_cold_switch(&app, &window, passed.as_ref().unwrap_or(&work)),
+            };
+            let fail_once = || {
+                app.profile_failed(&work, &EngineError::failed("still locked"));
+                app.finish_profile_slides(&app.store().snapshot());
             };
             if pressed == AfterReturning {
                 engine.gate().hold_services(&["ac_tab_history_generation"]);
@@ -4256,8 +4271,18 @@ mod little_frame_tests {
             cx.run_until_parked();
             assert_eq!(
                 app.engine_profile(&work).is_some(),
-                pressed == AfterReturning
+                pressed == AfterReturning,
+                "{pressed:?}, history {has_history}"
             );
+            match pressed {
+                AfterOpenFailsOnce => fail_once(),
+                AfterSecondSwitch => {
+                    switch_unseen();
+                    cx.run_until_parked();
+                    assert!(app.engine_profile(&work).is_none());
+                }
+                _ => {}
+            }
             let mac = ardia_state::shortcuts::Platform::current().is_mac();
             cx.simulate_keystrokes(handle, if mac { "cmd-[" } else { "ctrl-[" });
             assert!(app.engine_tab(&tab).is_none());
@@ -4265,6 +4290,9 @@ mod little_frame_tests {
                 app.store().snapshot().tabs.contains_key(&tab),
                 "{pressed:?}, history {has_history}"
             );
+            if pressed == BeforeOpenFailsOnce {
+                fail_once();
+            }
             if pressed == AfterReturning {
                 let held = engine.gate().held();
                 engine.gate().stop_holding();
@@ -4286,6 +4314,48 @@ mod little_frame_tests {
                 .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
             cx.run_until_parked();
+        }
+    }
+
+    #[test]
+    fn stop_during_a_cold_switch_stops_the_page_that_lands() {
+        use ardia_ui::{HostCommand, UiHost};
+
+        type Then = fn(&AppCoordinator, &TabId);
+        let nothing: Then = |_, _| {};
+        let reload: Then = |app, tab| app.send(HostCommand::Reload(tab.clone(), false));
+        let navigate: Then = |app, tab| {
+            app.dispatch_action(Action::Navigate {
+                tab: tab.clone(),
+                input: "https://next.example/".into(),
+            })
+            .unwrap();
+        };
+        for (after, then, stops) in [
+            ("nothing", nothing, 1),
+            ("reload", reload, 0),
+            ("navigate", navigate, 0),
+        ] {
+            let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
+            let window = app.store().snapshot().window_order[0].clone();
+            let work = create_profile(&app, "Work");
+            let tab = unbound_page_in(&app, &window, &work, None);
+            let start = begin_cold_switch(&app, &window, &work);
+            app.send(HostCommand::ZoomStep(tab.clone(), 1));
+            app.send(HostCommand::StopLoading(tab.clone()));
+            then(&app, &tab);
+            assert!(app.engine_tab(&tab).is_none(), "{after}");
+            app.set_clock(move || start + Duration::from_secs(1));
+            app.poll_parked();
+            pump_settled(&app);
+            let page = app.engine_tab(&tab).unwrap();
+            let calls = engine.calls();
+            let sent = |command: TabCommand| {
+                let call = MockCall::Tab(page, command);
+                calls.iter().filter(|made| **made == call).count()
+            };
+            assert_eq!(sent(TabCommand::Stop), stops, "{after}");
+            assert_eq!(sent(TabCommand::ZoomStep { direction: 1 }), 0, "{after}");
         }
     }
 
