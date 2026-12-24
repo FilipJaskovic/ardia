@@ -370,11 +370,7 @@ pub(super) fn immediate(
             }
             let acquisition = &state.drawable_acquisition;
             let live = state.native_window().inLiveResize();
-            let now = Instant::now();
-            let deadline = now
-                + acquisition
-                    .budget
-                    .wait(live, true, state.zoom_drawable_size.is_some());
+            let deadline = Instant::now() + acquisition.budget.gesture_wait(live);
             let chrome = (!live
                 && state.pending_drawable_size.is_none()
                 && !state.drawable_parking.is_parked())
@@ -386,9 +382,6 @@ pub(super) fn immediate(
             } else {
                 acquisition.frame_request(layer)
             };
-            state
-                .composited_groups
-                .set_deadline(now + frame_drawable_wait(live, true), false);
             Some((chrome, request, deadline, live))
         },
         |(chrome, request, deadline, live)| {
@@ -488,9 +481,12 @@ pub(super) fn next_drawable(window_state: &Mutex<MacWindowState>) -> FrameDrawab
         );
         let continuing_gesture = state.in_frame_callback
             && matches!(&state.frame_source, super::FrameSource::Metal(frames) if !frames.is_attached());
-        state
-            .composited_groups
-            .set_deadline(now + wait, continuing_gesture);
+        let group_wait = if continuing_gesture {
+            state.drawable_acquisition.budget.gesture_wait(live)
+        } else {
+            wait
+        };
+        state.composited_groups.set_deadline(now + group_wait);
         let layer = match layer_to_fetch(&state) {
             Fetch::Layer(layer) => layer,
             Fetch::Skip { drawable, cancel } => {
