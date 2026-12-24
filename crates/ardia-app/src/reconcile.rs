@@ -4122,6 +4122,11 @@ mod little_frame_tests {
     ) -> std::path::PathBuf {
         let state = app.store().snapshot();
         let profile = chromium_profile_folder(&state.engine_profile(&state.tabs[tab].profile_id));
+        {
+            let pages = &mut app.bridge.lock().lifecycle.history_pages;
+            pages.bind(tab);
+            pages.unload(tab);
+        }
         let file = crate::saved_history::history_file(&dir.join(profile), tab);
         let saved = json!({
             "version": 1, "generation": "g", "url": COLD_HISTORY[2],
