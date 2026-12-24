@@ -1,4 +1,5 @@
 use super::MockUiHost;
+use crate::host_data::HostTopics;
 
 #[derive(Default)]
 pub(super) struct Menus {
@@ -9,6 +10,18 @@ pub(super) struct Menus {
 }
 
 impl MockUiHost {
+    pub fn close_menu(&self, keys_up: bool) {
+        let mut recorded = self.recorded.lock();
+        recorded.switcher_keys_up = keys_up;
+        recorded.menus.native_menu_open = false;
+        drop(recorded);
+        self.signal.emit(HostTopics::MENU_CLOSED);
+    }
+
+    pub fn set_native_menu_open(&self, open: bool) {
+        self.recorded.lock().menus.native_menu_open = open;
+    }
+
     #[cfg(all(feature = "preview", target_os = "macos"))]
     pub fn enable_preview_popups(&self) {
         self.recorded.lock().menus.preview_popups = true;

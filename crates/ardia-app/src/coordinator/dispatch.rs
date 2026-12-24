@@ -246,13 +246,10 @@ impl AppCoordinator {
                 }
             }
             Intent::Navigate(from) => {
-                if outcome.tab.as_ref() == Some(&from.id) {
-                    self.note_navigation_origin(&from);
-                }
-                self.load_navigation(&from.id);
-            }
-            Intent::NavigateIfMoved => {
                 if let Some(tab) = &outcome.tab {
+                    if let Some(from) = from.filter(|from| from.id == *tab) {
+                        self.note_navigation_origin(&from);
+                    }
                     self.load_navigation(tab);
                 }
             }
@@ -432,8 +429,7 @@ impl AppCoordinator {
 
 enum Intent {
     None,
-    Navigate(Arc<ardia_state::tabs::Tab>),
-    NavigateIfMoved,
+    Navigate(Option<Arc<ardia_state::tabs::Tab>>),
     Duplicate(TabId),
     DeleteProfile {
         webkit_store: String,
@@ -453,11 +449,10 @@ enum Intent {
 impl Intent {
     fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
         match action {
-            Action::Navigate { tab, .. } => coordinator
-                .store
-                .read(|state| state.tabs.get(tab).cloned())
-                .map_or(Intent::None, Intent::Navigate),
-            Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
+            Action::Navigate { tab, .. } => {
+                Intent::Navigate(coordinator.store.read(|state| state.tabs.get(tab).cloned()))
+            }
+            Action::SetPinnedUrl { url: Some(_), .. } => Intent::Navigate(None),
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. }
             | Action::OpenWindow { .. }
