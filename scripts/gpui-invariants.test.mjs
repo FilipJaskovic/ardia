@@ -414,6 +414,18 @@ test("Copy Link shows its toast before asking the page anything and never waits 
   assert.doesNotMatch(copy, /tab_info\(|evaluate_page\(/, "Copy Link must not wait on the engine or the page before its toast");
 });
 
+test("a link from another app never reads its rules on the main thread (#13392)", () => {
+  for (const path of ["coordinator/links.rs", "launch_open.rs", "launch_open/handoff.rs", "control_decide/outside_links.rs"]) {
+    const source = production(read(`${app}/${path}`));
+    assert.doesNotMatch(source, /\bdecide_opening_then\(|\bactive_decide_hooks\b/, `${path} must use decide_outside_opening_then or with_link_rules`);
+  }
+  const boot = production(read(`${app}/boot.rs`));
+  const configs = boot.match(/\bCoordinatorConfig \{/g) ?? [];
+  assert.equal((boot.match(/link_rules_wait: crate::automation_rules::LINK_RULES_WAIT,/g) ?? []).length, configs.length, "every launch bounds the wait for a link's rules");
+  const kept = production(read(`${app}/automation_rules/link_rules.rs`));
+  assert.match(kept, /LINK_RULES_WAIT: Duration = Duration::from_millis\([1-8]\);/, "the wait stays under a frame");
+});
+
 test("search suggestions are asked for only where typing is waited out and the search engine's rest is kept (#13284)", () => {
   const callers = (call) => crateRustPaths
     .filter((path) => !/(?:^|[/_])tests?(?:\.rs|\/)/.test(path) && call.test(production(read(path))));
@@ -430,7 +442,7 @@ test("automatic clean-up waits for the coordinator to apply pending engine repor
   const start = block(cleanup, /pub fn start\([^{]+\{([\s\S]*?)\n\}/, "start");
   assert.match(start, /start_on\(app,/);
   const startOn = block(cleanup, /fn start_on\([^{]+\{([\s\S]*?)\n\}/, "start_on");
-  assert.match(startOn, /coordinator\.post\(move \|_\| shared\.sweep\(\)\)/);
+  assert.match(startOn, /coordinator\.post\(move \|app\| shared\.sweep\(&\|tabs\| app\.without_typed_text\(tabs\)\)\)/);
   const run = block(cleanup, /fn run\([^{]+\{([\s\S]*?)\n    \}/, "timer loop");
   assert.doesNotMatch(run, /\.sweep\(/, "the timer thread only dispatches the sweep");
   const pump = block(production(read(`${app}/coordinator/pump.rs`)), /pub fn pump\(&self\) -> PumpReport \{([\s\S]*?)\n    \}/, "pump");
@@ -481,6 +493,22 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
   }
   assert.deepEqual(found, picked,
     "a close nobody picked goes through BrowserStore::close_unless_in_use or close_group_unless_in_use; add a site here only when a person, page, extension or other device asked for that tab to close");
+});
+
+test("every clean-up asks the engine which pages hold typed text before it closes a tab (#15863)", () => {
+  const cleanUps = {};
+  for (const path of [...rust(app), ...rust(ui), ...rust(sync)]) {
+    const built = production(read(path)).match(/\bAction::CleanUpTabs\s*\{(?!\s*\.\.)/g);
+    if (built) cleanUps[path] = built.length;
+  }
+  assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
+    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open on the Mac and Linux; Windows still closes them until #16038, leave warnings are #16032 and WebKit tabs #15957");
+  const switched = [...rust(app), ...rust(ui)].filter((path) => production(read(path)).includes(".sleep_answer_names_typed_text()"));
+  assert.deepEqual(switched, [`${app}/tab_lifecycle/typed_text.rs`], "EngineBackend::sleep_answer_names_typed_text is the one switch that turns this on for Windows (#16038)");
+  const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
+  assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
+  assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_typed_text\(tabs\)/);
+  assert.match(body(`${app}/auto_clean_up.rs`, "sweep"), /safe_to_close\([\s\S]*self\.clean_up_window\(/);
 });
 
 test("every sidebar and bookmarks bar overlay that takes the keyboard gives it back when it closes (#12607)", () => {

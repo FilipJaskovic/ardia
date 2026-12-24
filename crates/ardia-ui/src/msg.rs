@@ -155,6 +155,7 @@ pub enum Msg {
     },
     MiddleCancelTab(TabId),
     ClearUnpinned,
+    CleanUpTabs,
     UndoClear,
     DismissToast(u64),
     RestoreMenuFocus,
