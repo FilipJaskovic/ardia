@@ -4150,7 +4150,11 @@ mod little_frame_tests {
         let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_ui::{HostCommand, UiHost};
 
-        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+        for backend in [
+            EngineBackend::Linux,
+            EngineBackend::Windows,
+            EngineBackend::Mac,
+        ] {
             let (app, engine) = coordinator_with_backend(backend);
             let dir = tempfile::tempdir().unwrap();
             engine.set_profile_root(dir.path().to_string_lossy());
@@ -4186,6 +4190,7 @@ mod little_frame_tests {
             BeforeOpenFailsOnce,
             AfterOpenFailsOnce,
             AfterSecondSwitch,
+            BeforeBackIsReported,
         }
         use Pressed::*;
         cx.update(ardia_ui::bind_global_keybindings);
@@ -4202,6 +4207,7 @@ mod little_frame_tests {
             (AfterOpenFailsOnce, false),
             (AfterSecondSwitch, true),
             (AfterSecondSwitch, false),
+            (BeforeBackIsReported, true),
         ] {
             let (app, engine) = coordinator_with_backend(EngineBackend::Mac);
             let dir = tempfile::tempdir().unwrap();
@@ -4286,11 +4292,29 @@ mod little_frame_tests {
                     cx.run_until_parked();
                     assert!(app.engine_profile(&work).is_none());
                 }
+                BeforeBackIsReported => {
+                    app.set_clock(move || start + Duration::from_secs(1));
+                    app.poll_parked();
+                    pump_settled(&app);
+                    app.dispatch_action(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: PageUpdate {
+                            can_go_back: Some(false),
+                            ..PageUpdate::default()
+                        },
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    assert!(!app.store().snapshot().tabs[&tab].live.can_go_back);
+                }
                 _ => {}
             }
             let mac = ardia_state::shortcuts::Platform::current().is_mac();
             cx.simulate_keystrokes(handle, if mac { "cmd-[" } else { "ctrl-[" });
-            assert!(app.engine_tab(&tab).is_none());
+            assert_eq!(
+                app.engine_tab(&tab).is_some(),
+                pressed == BeforeBackIsReported
+            );
             assert!(
                 app.store().snapshot().tabs.contains_key(&tab),
                 "{pressed:?}, history {has_history}"
