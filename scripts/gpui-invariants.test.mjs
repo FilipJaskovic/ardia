@@ -898,6 +898,25 @@ test("macOS display notifications cannot interrupt a pending Metal frame", () =>
   assert.doesNotMatch(commit, /has_follow_up/, "a missed link deadline must reach the direct presenter");
 });
 
+test("macOS screen rates are read in one place, whose worker never asks for the display mode, since macOS can answer late after a wake (#14361)", () => {
+  const dir = "third_party/gpui/gpui_macos/src";
+  const rates = `${dir}/screen_rates.rs`;
+  const asks = /\b(?:minimumRefreshInterval|maximumFramesPerSecond)\b/;
+  const readers = files(dir, (path) => path.endsWith(".rs")).filter((path) => asks.test(production(read(path))));
+  assert.deepEqual(readers, [rates]);
+  const fns = rustFns(production(read(rates)));
+  const body = (name) => fns.find((fn) => fn.name === name).body;
+  assert.match(body("rate_of").replace(/^[^{]*\{/, "").trim(), /^if let Some\(rate\) = RATES\.with_borrow\(\|rates\| rates\.known\(id\)\) \{\s*return rate;/);
+  assert.doesNotMatch(production(read(rates)), /display_mode/, "a window's pacing must not wait for the display mode");
+  for (const name of ["ask_again", "ask"]) assert.doesNotMatch(body(name), /rate_of/);
+  assert.match(body("ask_again"), /let answers = autoreleasepool\(/);
+  assert.match(body("ask_again"), /DispatchQueue::main\(\)\.exec_async\(move \|\| \{\s*drop\(questions\);/);
+  const patch = read("engine/patches/chromium-mac-known-screens-off-main.patch");
+  const versions = (text, list) => text.match(list)[1].split(",").map(Number);
+  assert.deepEqual(versions(read(rates), /SCREENS_OFF_MAIN_TESTED: \[isize; \d\] = \[([\d, ]+)\]/), versions(patch, /kMacOSVersionsWithScreensOffMainTested\[\] = \{([\d, ]+)\}/));
+  assert.equal(quoted(read(rates).match(/ASK_DIRECTLY_SWITCH: &str = .+;/)[0])[0].slice(2), patch.match(/HasSwitch\(\s*\+?\s*"([\w-]+)"\)/)[1]);
+});
+
 test("macOS cancels drawable prefetch before attaching a Metal display link", () => {
   let callers = 0;
   for (const path of rust("third_party/gpui/gpui_macos/src")) {
@@ -1702,11 +1721,90 @@ test("macOS harness pages never pace the steps a test waits on with a repeating 
     "a harness page is windowless, so WebKit throttles its timers; drive each step from the test with page::evaluate instead of setInterval");
 });
 
+test("every macOS harness check that stands alone can be run by name", () => {
+  const app = maskLiterals(withoutComments(read("crates/ardia-app/tests/macos_harnesses/webkit_native.rs")));
+  const groups = matches(app, /groups!\[([^\]]*)\]/g).join("");
+  const alone = matches(app, /\bfn (\w+)\(\s*\w+: &mut Run,\s*\w+: &str,?(?:\s*\w+: &Server,?)?\s*\)/g);
+  assert.ok(alone.length >= 8, "the check functions are no longer found");
+  assert.deepEqual(alone.filter((name) => !new RegExp(`\\b${name}\\(`).test(groups)), [], "webkit_native: add the check to a groups! list, so --only can repeat it");
+  const everything = functionBody(app.slice(app.search(/\bpub fn run\(\) -> i32\b/)), "run");
+  const reached = (name, source, macro, runs) => {
+    const lists = matches(source, new RegExp(`\\bconst (\\w+): [^=]+= ${macro}!\\[`, "g"));
+    assert.ok(lists.length >= 2 && lists.length === matches(source, new RegExp(`(\\b${macro}!\\[)`, "g")).length, `${name}: keep every ${macro}! list in a const`);
+    const picked = matches(functionBody(source, "run_only"), /\[([\w\s,]+)\]\s*\.concat\(\)/g).join(",").split(/[\s,]+/);
+    assert.deepEqual(lists.filter((list) => !picked.includes(list)), [], `${name}: add the list to run_only, so --only can repeat its checks`);
+    assert.deepEqual(lists.filter((list) => !runs(list)), [], `${name}: the full run leaves out this list`);
+  };
+  reached("webkit_native", app, "groups", (list) => new RegExp(`\\bin ${list} \\{\\s*group\\(`).test(everything));
+  assert.deepEqual(matches(everything, /\b(\w+)\(\s*&mut run(?:,\s*&(?:base|server))*,?\s*\)/g).filter((name) => name !== "group"), [],
+    "webkit_native: run the check from a groups! list, so --only can repeat it");
+  const attached = withoutComments(read("third_party/gpui/gpui_platform/tests/attached_macos.rs"));
+  const lists = matches(attached, /checks!\[([^\]]*)\]/g).join("");
+  const full = functionBody(attached, "run").split("run_only(&wanted)")[1];
+  reached("attached_macos", attached, "checks", (list) => list === "OWN_THREAD_CHECKS" || full.includes(`${list}.iter().for_each(|(_, check)| check());`));
+  assert.doesNotMatch(full, /\.spawn\(\s*(?:move\s*)?\|/, "attached_macos: give a check that runs on its own thread a name, so --only can repeat it");
+  const direct = [...matches(full, /^\s*(\w+(?:::\w+)*)\([^;]*\);$/gm).filter((name) => !name.startsWith("std::")), ...matches(full, /\.spawn\(\s*(\w+(?:::\w+)*)\s*\)/g)];
+  assert.ok(direct.length >= 6, "the checks outside the lists are no longer found");
+  assert.deepEqual(direct.filter((name) => !new RegExp(`(?<![\\w:])${name}\\s*,`).test(lists)), [], "attached_macos: add the check to a checks! list, so --only can repeat it");
+  const own = matches(attached, /\bconst OWN_THREAD_CHECKS: [^=]+= checks!\[([^\]]*)\]/g)[0].split(",").map((entry) => entry.split("=").at(-1).trim()).filter(Boolean);
+  assert.deepEqual(own.filter((name) => !direct.includes(name)), [], "attached_macos: the full run leaves out this check");
+});
+
 test("a pending WebKit navigation waits for the request before sampling the document", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-app/tests/macos_harnesses/webkit_native.rs")));
   const upload = functionBody(source, "uploads_reach_the_page");
   assert.match(upload, /\bwait\([^;]*\bserver\s*\.\s*pending\b[^;]*;[^]*?\bpage::committed_document\(tab\)[^]*?\bpage::stop\(tab\)/,
     "wait for the held request because isLoading can be true before it reaches the server");
+});
+
+test("a launch starts the thread that saves files before anything else, while threads can still start (#16455)", () => {
+  const boot = functionBody(production(read(`${app}/coordinator/launch.rs`)), "boot_session") ?? "";
+  assert.match(boot, /^\{\s*if !ardia_fs::durable::start_saving\(\) \{/, "without a thread, a save writes the file on its caller's thread, which can be the main thread");
+});
+
+function linkTestsStartedWithoutTheRules(text) {
+  const source = maskLiterals(withoutComments(text));
+  const bodies = Object.fromEntries([...source.matchAll(/\bfn\s+(\w+)[^{;]*\{/g)].map((match) => {
+    const open = match.index + match[0].length - 1;
+    return [match[1], source.slice(open, closingBrace(source, open) + 1)];
+  }));
+  const helper = bodies.start_with_the_rules_read ?? "";
+  const read = helper.indexOf(".loaded_hooks()");
+  const readFirst = read >= 0 && read < helper.indexOf(".start()");
+  return Object.entries(bodies)
+    .filter(([, body]) => /\.loaded\s*\.lock\(\)/.test(body))
+    .filter(([, body]) => /\.start\(\)/.test(body) || (body.includes("start_with_the_rules_read(") && !readFirst))
+    .map(([name]) => name);
+}
+
+test("a link test that holds the rules lock starts the app with the rules already read", () => {
+  const source = read("crates/ardia-app/src/automation_rules/link_rules.rs");
+  assert.deepEqual(linkTestsStartedWithoutTheRules(source), [],
+    "start with start_with_the_rules_read(): a launch that still reads the rules posts its approval check late, and pumping it under the lock hangs forever (#16419)");
+  const change = (from, to) => {
+    assert.ok(source.includes(from), `${from} is gone; update this check`);
+    return linkTestsStartedWithoutTheRules(source.replaceAll(from, to));
+  };
+  const both = ["links_from_another_app_still_open_once_a_stalled_disk_answers", "links_open_after_the_reader_crashed_and_so_do_the_ones_that_came_meanwhile"];
+  assert.deepEqual(change("start_with_the_rules_read(&app);", "app.start();"), both);
+  const preload = "        assert!(app.loaded_hooks().is_empty());\n        app.set_waker(|| {});\n        app.start();\n";
+  assert.deepEqual(change(preload, "        app.set_waker(|| {});\n        app.start();\n"), both);
+  assert.deepEqual(change(preload, "        app.set_waker(|| {});\n        app.start();\n        assert!(app.loaded_hooks().is_empty());\n"), both);
+});
+
+test("the WebKit checks wait for the history, which WebKit puts back after a refused Back has already settled", () => {
+  const source = maskLiterals(withoutComments(read("crates/ardia-app/tests/macos_harnesses/webkit_native.rs")));
+  const waits = [...source.matchAll(/\bwait\s*\(/g)].map(({ index, 0: call }) => {
+    const open = index + call.length - 1;
+    return [open, open + expressionAt(source, open).length];
+  });
+  const reads = [...source.matchAll(/(?<!\bfn )\bhistory_address\s*\(/g)].map((match) => match.index);
+  assert.ok(reads.length > 0, "nothing reads the history any more; drop this check");
+  assert.deepEqual(
+    reads.filter((at) => !waits.some(([from, to]) => from < at && at < to)).map((at) => source.slice(0, at).split("\n").length),
+    [],
+    "read history_address inside wait(): the tab looks settled up to 72 ms before WebKit's history is right again (#16146)",
+  );
 });
 
 test("every Stop on a WebKit page is kept until the load starts or goes through stop_load", () => {
