@@ -126,6 +126,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -156,10 +157,24 @@ jobs:
           build=$(git rev-list --count HEAD)
           { echo "version=$version"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
           echo "Ardia $version, Windows GPUI build $build ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+      - id: green
+        name: Find main's last green run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            git cat-file -e "$sha^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$sha" || sha=""
+          else
+            sha=""
+          fi
+          [ -n "$sha" ] || echo "::warning::No green Windows run found on main, so this run builds and tests everything"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: depth
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ steps.green.outputs.sha }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           retries: 3
@@ -196,22 +211,7 @@ jobs:
                 }
               }
             } else if (context.eventName === "push") {
-              const rawBefore = (process.env.BEFORE || "").trim();
-              let base = rawBefore && !/^0+$/.test(rawBefore) ? rawBefore : "";
-              if (base) {
-                try {
-                  execFileSync("git", ["cat-file", "-e", `${base}^{commit}`], { stdio: "ignore" });
-                } catch {
-                  base = "";
-                }
-              }
-              if (!base && !context.payload.forced) {
-                try {
-                  base = execFileSync("git", ["rev-parse", "--verify", "HEAD~1"], { encoding: "utf8" }).trim();
-                } catch {
-                  base = "";
-                }
-              }
+              const base = process.env.BASE_SHA ?? context.payload.before;
               if (base) {
                 try {
                   ({ full, build } = JSON.parse(execFileSync("python3", ["-I", "scripts/ci/gpui-plan.py", "--package", "windows", "--base", base], { encoding: "utf8" })));
@@ -311,7 +311,7 @@ jobs:
       BUILD: ${{ needs.identity.outputs.build }}
       APP_PROFILE: ${{ inputs.version != '' && 'release' || 'ci-package' }}
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: ${{ inputs.version != '' && '0' || '1' }}
     steps:
       - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
@@ -516,8 +516,8 @@ jobs:
         if: env.PACKAGE_BUILD == 'true'
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax
-          fallback_cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}
+          cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax${{ inputs.version == '' && '-inc' || '' }}
+          fallback_cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax
           cache_toolchain: "false"
           toolchain: ${{ steps.windows-rust.outputs.channel }}
           toolchain_started: "true"
@@ -636,13 +636,16 @@ jobs:
             echo "Rebuilding cached Windows host missing its symbols"
             pwsh -NoProfile -WorkingDirectory "$profile" -Command 'Get-ChildItem -Path ".\*", ".\deps\*" -Include "ardia_app_host*.dll", "ardia_app_host*.pdb" -File | Remove-Item -Force -ErrorAction Stop'
           fi
+          if [[ -d target/windows-incremental ]]; then
+            rm -rf "$profile/incremental" && mkdir -p "$profile" && mv target/windows-incremental "$profile/incremental"
+          fi
           profile_env=$(printf '%s' "$APP_PROFILE" | tr 'a-z-' 'A-Z_')
           export "CARGO_PROFILE_${profile_env}_STRIP=none"
           cargo build --locked --profile "$APP_PROFILE" -p ardia-app-host --target "$TARGET" --message-format=json-render-diagnostics >"$work/app.jsonl" 2>"$work/app.log" &
           builds=("app:$!")
           verifier="$RUNNER_TEMP/win-verify/ardia-update-verify.exe"
           if [[ "$VERIFIER_READY" != true ]]; then
-            pwsh -NoProfile -File scripts/windows/update-verify.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/win-verify" >"$work/verify.log" 2>&1 &
+            CARGO_INCREMENTAL=0 pwsh -NoProfile -File scripts/windows/update-verify.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/win-verify" >"$work/verify.log" 2>&1 &
             builds+=("verify:$!")
           fi
           failed=0
@@ -680,6 +683,7 @@ jobs:
         run: |
           set -euo pipefail
           python -I scripts/ci/gpui-tests.py prune-package "$RUNNER_TEMP/win-build/app.jsonl" "$TARGET" "$APP_PROFILE"
+          python -I scripts/ci/gpui-tests.py stage-windows-incremental "$TARGET/$APP_PROFILE"
           du -sh "target/$APP_PROFILE" "target/$TARGET/$APP_PROFILE" || true
       - uses: ./.github/actions/rust-cache-save
         if: env.PACKAGE_BUILD == 'true'
