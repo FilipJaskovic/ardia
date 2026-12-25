@@ -22,6 +22,7 @@ pub mod session_marks;
 mod setting_edits;
 pub mod store;
 pub mod summary;
+mod sync_folder;
 pub mod telemetry_events;
 pub mod vault;
 mod vault_cloud;
@@ -41,6 +42,8 @@ mod main_handshake_tests;
 mod phone_interop_tests;
 #[cfg(test)]
 mod pinned_home_tests;
+#[cfg(test)]
+mod quit_folder_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]
@@ -119,6 +122,7 @@ pub struct Inner {
 
 use cycle_crash::Claimed;
 use setting_edits::SettingEdits;
+use sync_folder::{FolderPatience, SyncFolder};
 use vault_parallel::{NextWake, Schedule};
 
 pub type StatusSink = Arc<dyn Fn(&SyncEngine) + Send + Sync>;
@@ -142,6 +146,7 @@ pub struct SyncEngine {
     folder_op: AtomicBool,
     drive_sign_in: AtomicBool,
     quitting: Arc<AtomicBool>,
+    folder_patience: Arc<FolderPatience>,
     memory: Arc<Mutex<AdapterMemory>>,
     published: Mutex<summary::Published>,
     setting_edits: Mutex<SettingEdits>,
@@ -168,6 +173,7 @@ type DocHook = Arc<dyn Fn(&SyncDoc) + Send + Sync>;
 struct TestHooks {
     edit_clock_held: Option<TestHook>,
     retired: Option<TestHook>,
+    stop_saved: Option<TestHook>,
     setting_edit_held: Option<TestHook>,
     setting_staged: Option<TestHook>,
     publication_built: Option<TestHook>,
@@ -453,6 +459,7 @@ impl SyncEngine {
             remote_edits: Mutex::new(()),
             folder_op: AtomicBool::new(false),
             drive_sign_in: AtomicBool::new(false),
+            folder_patience: FolderPatience::new(quitting.clone()),
             quitting,
             memory: Arc::new(Mutex::new(AdapterMemory::default())),
             published: Mutex::new(summary::Published::default()),
@@ -611,13 +618,13 @@ impl SyncEngine {
         }
     }
 
-    fn vault(&self, folder: &str) -> Option<Vault> {
+    fn vault(&self, folder: &str) -> Option<SyncFolder> {
         let vault = self.vault_with_keys(folder, self.keys.keys()?);
         #[cfg(test)]
         let hook = self.hooks.lock().vault_taken.take();
         #[cfg(test)]
         hook.into_iter().for_each(|hook| hook());
-        Some(vault)
+        Some(SyncFolder::new(vault, &self.folder_patience))
     }
 
     pub fn choose_google_drive(
@@ -777,6 +784,7 @@ impl SyncEngine {
     }
 
     pub fn shutdown_by(&self, deadline: Instant) -> ardia_state::settled::Settled {
+        self.folder_patience.quit_by(deadline);
         self.quitting.store(true, Ordering::Release);
         let mut settled = true;
         let mut committed = true;
@@ -1266,7 +1274,9 @@ impl SyncEngine {
             return;
         };
         let was_offline = self.inner.lock().status.state == SyncState::Offline;
-        let chain = vault.status();
+        let Some(chain) = vault.status_unless_quitting() else {
+            return;
+        };
         if chain != ChainStatus::Ok {
             self.publish_chain_gone(chain, &folder, consent.as_ref(), was_offline);
             self.save();
@@ -1320,6 +1330,7 @@ impl SyncEngine {
                     data_missing: false,
                 }));
             }
+            Err(TransportError::Cancelled) => {}
             Err(problem) => {
                 self.cycle_failed(problem, &vault, &folder, consent.as_ref(), was_offline)
             }
@@ -1330,7 +1341,7 @@ impl SyncEngine {
     fn cycle_failed(
         &self,
         problem: TransportError,
-        vault: &Vault,
+        vault: &SyncFolder,
         folder: &str,
         consent: Option<&Consent>,
         was_offline: bool,
@@ -1426,7 +1437,7 @@ impl SyncEngine {
 
     fn reseed_pending(
         &self,
-        vault: &Vault,
+        vault: &SyncFolder,
         device: &str,
         setup: Option<&store::SetupId>,
     ) -> Result<(), TransportError> {
@@ -1535,7 +1546,9 @@ impl SyncEngine {
         let Some(vault) = self.vault(folder) else {
             return FolderRecreateResult::Locked;
         };
-        let chain = vault.status();
+        let Some(chain) = vault.status_unless_quitting() else {
+            return FolderRecreateResult::Busy;
+        };
         if chain == ChainStatus::Ok {
             return FolderRecreateResult::Existing;
         }
@@ -1673,7 +1686,7 @@ impl SyncEngine {
         &self,
         inner: &mut Inner,
         scope: &str,
-        vault: &Vault,
+        vault: &SyncFolder,
         device: &str,
         adapters: &mut [Box<dyn ardia_state::sync_engine::Adapter>],
         view: Option<&Arc<CycleView>>,
@@ -1802,7 +1815,7 @@ impl SyncEngine {
 
     fn cycle_scopes(
         &self,
-        vault: &Vault,
+        vault: &SyncFolder,
         device: &str,
         setup: Option<&store::SetupId>,
         retiring: bool,
@@ -1818,7 +1831,7 @@ impl SyncEngine {
     fn cycle_scopes_of(
         &self,
         inner: &mut Inner,
-        vault: &Vault,
+        vault: &SyncFolder,
         device: &str,
         retiring: bool,
         force_passwords: bool,
@@ -2202,7 +2215,7 @@ impl SyncEngine {
         if !self.enabled() {
             return self.confirm_saved();
         }
-        if self.stopping.swap(true, Ordering::AcqRel) {
+        let Some(claimed) = Claimed::of(&self.stopping) else {
             let deadline = Instant::now() + Duration::from_secs(60);
             while self.stopping.load(Ordering::Acquire) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
@@ -2214,7 +2227,15 @@ impl SyncEngine {
                 return Err("Sync couldn't be turned off.".to_owned());
             }
             return self.confirm_saved();
-        }
+        };
+        self.stop_or_go_back(claimed, |claimed| self.stop_claimed(delete_data, claimed))
+    }
+
+    fn stop_claimed(
+        &self,
+        delete_data: bool,
+        claimed: &mut Option<Claimed<'_>>,
+    ) -> Result<(), String> {
         let _remote_edits = self.remote_edits.lock();
         {
             let mut schedule = self.schedule.lock();
@@ -2279,6 +2300,10 @@ impl SyncEngine {
                 ),
                 _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
             };
+            #[cfg(test)]
+            let hook = self.hooks.lock().stop_saved.take();
+            #[cfg(test)]
+            hook.into_iter().for_each(|hook| hook());
             let landed = matches!(made, Ok(_) | Err(CommitError::Unsynced(_)));
             if let Some(handle) = stalled.filter(|_| landed) {
                 *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
@@ -2306,13 +2331,13 @@ impl SyncEngine {
                 "Sync was turned off, but the disk hasn't confirmed it yet, so its key is kept until it does: {problem}"
             );
             self.memory.lock().clear();
-            self.stopping.store(false, Ordering::Release);
+            drop(claimed.take());
             self.settle_settings_without_sync();
             self.publish_status(SyncState::Off, Some(error.clone()), None);
             return Err(error);
         }
         if let Err(problem) = committed {
-            self.stopping.store(false, Ordering::Release);
+            drop(claimed.take());
             let state = self.status().state;
             let error = format!(
                 "Sync couldn't be turned off because its settings couldn't be saved: {problem}"
@@ -2326,7 +2351,7 @@ impl SyncEngine {
             let mut schedule = self.schedule.lock();
             schedule.forget_wakes();
         }
-        self.stopping.store(false, Ordering::Release);
+        drop(claimed.take());
         self.settle_settings_without_sync();
         self.publish(None);
         if drive_account.is_some() && self.pending_drive_cleanup().is_some() {
@@ -2718,14 +2743,14 @@ enum FolderLoss {
 }
 
 fn folder_loss_after(
-    vault: &Vault,
+    vault: &SyncFolder,
     problem: &TransportError,
     first_look: bool,
 ) -> Option<FolderLoss> {
     if !matches!(problem, TransportError::ChainMissing) {
         return None;
     }
-    Some(match vault.status() {
+    Some(match vault.status_unless_quitting()? {
         ChainStatus::Ok if first_look => FolderLoss::Back,
         ChainStatus::Ok => FolderLoss::Gone(ChainStatus::Missing),
         gone => FolderLoss::Gone(gone),
@@ -2807,7 +2832,7 @@ pub fn has_scope_data(state: &ScopeState) -> bool {
 fn reseed_one(
     inner: &mut Inner,
     scope: &str,
-    vault: &Vault,
+    vault: &SyncFolder,
     device: &str,
 ) -> Result<(), TransportError> {
     let Inner {

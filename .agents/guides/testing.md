@@ -112,8 +112,8 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   the build at once. A newer push or pull request run cancels the one before it (`engine-series.yml` cancels only
   superseded pull request runs: each push runs on its own); manual and release runs each have their own
   group and are never cancelled.
-- A push to main scopes `linux.yml` and `windows.yml` from everything that changed since main's last green run of the
-  same workflow, so a red or cancelled run's changes are covered by the next one. Without a green run to compare with,
+- A push to main scopes `linux.yml`, `windows.yml` and `mobile-core.yml` from everything that changed since main's last
+  green run of the same workflow, so a red or cancelled run's changes are covered by the next one. Without a green run to compare with,
   they build everything.
 - Jobs on Blacksmith keep their `actions/cache` entries in Blacksmith's cache (25 GB per repo, least recently used
   entries over 7 days old evicted; `blacksmith cache list` or the Blacksmith dashboard shows them). GitHub's cache
@@ -349,10 +349,27 @@ Windows attached checks are skipped when every changed path is macOS-only.
 **What a ready pull request runs.** Once it is ready for review, a change to shared code in `ardia-ui`, `ardia-engine`,
 `ardia-webkit` or shared GPUI runs the native Mac tests and Mac lint, and one in `ardia-ui` also compiles and lints for
 Windows. The `land` label starts nothing and adds nothing. A draft skips the Mac and Windows tests.
-Other shared code, such as `ardia-state`, and portable tests still run on Linux only, so green CI doesn't prove them on
+
+**Tests that depend on the Mac's file system.** A Mac ignores upper and lower case in file names and reaches its temporary
+folder through a link, so a test can pass on Linux and fail there. A ready pull request that touches a crate in
+`MACOS_FILESYSTEM_CRATES` (`scripts/ci/gpui-plan.py`: `ardia-app`, `ardia-fs`, `ardia-import-readers`, `ardia-profile`,
+`ardia-sync`, `ardia-ui`) runs the native Mac tests, without Mac lint unless something else asks for it. Those include each
+test in these crates whose own body makes a call in `FILESYSTEM_CALL` (`scripts/ci/gpui-tests.py`: links, `canonicalize`,
+folder identity). Add a new helper's name there if a test reaches the file system through it. The list holds only crates
+whose test binaries the Mac builds anyway. The link tests in `ardia-state` and `ardia-shell` would each need another binary,
+so they run on Linux only.
+
+Other shared code, such as `ardia-state`, and other portable tests still run on Linux only, so green CI doesn't prove them on
 Windows or a Mac. Before asking for `land`, show
 the new tests passing by name on Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or
 `--runner macos`), or write "Linux only" in the pull request.
+
+**A failure with an open issue names it.** When a test in `scripts/ci/known-issues.json` fails or hangs, `gpui-tests.py` ends
+with one line, `KNOWN ISSUE #<number>: <test> has failed before, see <link>`, and the job still fails. The root test runner
+does the same for messages. `tests` holds Rust test function names and `output` holds text that only a failure prints, such as
+a harness's `FAIL …` line. Read the issue before re-running: a listed test can also fail for a new reason. List only open
+issues, and delete the entry in the pull request that closes one. `gpui-tests.test.py` fails when a listed test or message is
+gone from the source.
 
 A push to main that touches `gpui.yml`'s paths tests everything that changed since main's last green `gpui.yml` run. A
 newer push can replace a run that is still waiting; the next one covers its changes too. Without a green run to compare
@@ -438,7 +455,7 @@ job checks the inventories against the passing reports. Tests already marked ign
 separately. `GPUI Linux (x64) build` runs on `blacksmith-16vcpu-ubuntu-2404`. Both lint jobs use
 `blacksmith-4vcpu-ubuntu-2404` and `GPUI lint (Windows)` cross-compiles with `cargo-xwin`.
 `GPUI Windows (x64)` builds and tests on
-`blacksmith-16vcpu-windows-2025` with Blacksmith's per-commit cache (`scripts/agent/run --runner windows` uses `blacksmith-8vcpu-windows-2025`). `GPUI macOS (native)` runs on `blacksmith-12vcpu-macos-27` and `GPUI macOS bundle` on `blacksmith-6vcpu-macos-27`.
+`blacksmith-16vcpu-windows-2025` with Blacksmith's per-commit cache (`scripts/agent/run --runner windows` uses `blacksmith-8vcpu-windows-2025`). `GPUI macOS (native)` and `XCFramework and Swift package` run on `blacksmith-12vcpu-macos-27`, `GPUI macOS bundle` and `iPhone UI tests` on `blacksmith-6vcpu-macos-27`.
 Both jobs and the Windows test build skip draft pull requests unless labelled `full-ci` or `land`. Marking a draft
 ready for review runs them, and the Land gate refuses a draft. The Agent check workflow reads the macOS cache for
 its Xcode version.
