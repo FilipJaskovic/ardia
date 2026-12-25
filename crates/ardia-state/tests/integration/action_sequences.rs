@@ -1,4 +1,6 @@
-use crate::common::{T0, World, check_invariants, lost_for_good, reloaded};
+use crate::common::{
+    T0, World, check_invariants, lost_for_good, pages_taken_from_the_front, reloaded,
+};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane};
 use ardia_state::arrangement::Arrangement;
 use ardia_state::docks::{DockEdge, DockOp};
@@ -46,6 +48,7 @@ enum Op {
     MoveGroup(u8, Option<u8>, bool, Option<u8>),
     TileFolder(Vec<u8>, u8, Option<u8>),
     SplitPane(u8, u8),
+    SplitBeside(u8, u8),
     RemovePane(u8),
     Unsplit(u8),
     Swap(u8, u8),
@@ -324,6 +327,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n, proptest::option::of(n), any::<bool>(), proptest::option::of(n)).prop_map(|(g, b, pin, parent)| Op::MoveGroup(g, b, pin, parent)),
         2 => (proptest::collection::vec(n, 1..3), n, proptest::option::of(n)).prop_map(|(t, onto, b)| Op::TileFolder(t, onto, b)),
         2 => (n, 0u8..4).prop_map(|(w, side)| Op::SplitPane(w, side)),
+        2 => (n, 0u8..4).prop_map(|(t, side)| Op::SplitBeside(t, side)),
         1 => n.prop_map(Op::RemovePane),
         1 => n.prop_map(Op::Unsplit),
         1 => (n, n).prop_map(|(a, b)| Op::Swap(a, b)),
@@ -666,6 +670,10 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             window: window(w)?,
             side: SplitSide::ALL[usize::from(*side)],
             url: Some("pane.com".into()),
+        },
+        Op::SplitBeside(t, side) => Action::SplitBeside {
+            tab: tab(t)?,
+            side: SplitSide::ALL[usize::from(*side)],
         },
         Op::RemovePane(t) => Action::RemoveFromSplit { tab: tab(t)? },
         Op::Unsplit(sp) => Action::Unsplit {
@@ -1061,6 +1069,13 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let (was, action) = &asked;
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                let taken = pages_taken_from_the_front(was, &w.state);
+                prop_assert!(
+                    taken.is_empty(),
+                    "{} took {:?} from the front",
+                    shown,
+                    taken
+                );
                 if let Action::ClearUnpinned { window } = action
                     && was.cleared.get(window) != w.state.cleared.get(window)
                     && let Some(cleared) = w.state.cleared.get(window)
@@ -1412,8 +1427,8 @@ classify_actions! {
         ClearUnpinned CloseDuplicateTabs ArrangeTabs CleanUpTabs TidyTabs TidyPins UntidyTabs
         Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup
         RemoveFromGroups Ungroup CloseGroup DeleteGroup DuplicateGroup NewNestedGroup
-        MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane RemoveFromSplit Unsplit
-        SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
+        MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane SplitBeside RemoveFromSplit
+        Unsplit SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
         DropIntoSplit SplitLinkTab MoveGroup AddToTileFolder LeaveTileFolder ReplaceSplitPane
         PutTabInPane RemoveEmptySplitPane CreateProfile DeleteProfile UpdateSettings PromotePeek
         PromotePeekBehind

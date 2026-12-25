@@ -218,6 +218,13 @@ pub fn wire_profile_name(folder: &str) -> &str {
     }
 }
 
+pub fn private_original(name: &str) -> Option<&str> {
+    name.strip_prefix("private-")?
+        .split_once('@')
+        .filter(|(number, _)| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+        .map(|(_, original)| original)
+}
+
 fn service_profile(profile_dir: &str) -> &str {
     let folder = profile_dir
         .rsplit(['/', '\\'])
@@ -1585,6 +1592,7 @@ impl DesktopShared {
                 }
                 "unresponsive" => events.push(EngineEvent::Unresponsive { tab }),
                 "responsive" => events.push(EngineEvent::Responsive { tab }),
+                "questionShown" => events.push(EngineEvent::PageQuestionShown { tab }),
                 "focus" => events.push(EngineEvent::FocusGained { tab }),
                 other => events.push(EngineEvent::Service(ServiceEvent {
                     topic: format!("tab.{other}"),
