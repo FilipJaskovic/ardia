@@ -157,16 +157,16 @@ impl AppCoordinator {
         HistoryRestore { generation, origin }
     }
 
-    pub(crate) fn take_restore(&self, tab: &TabId, restore: &HistoryRestore) -> bool {
+    pub(crate) fn end_restore(&self, tab: &TabId, restore: &HistoryRestore) -> bool {
         let mut bridge = self.bridge.lock();
         let Some(runtime) = bridge.tab_runtime.get_mut(tab) else {
             return false;
         };
-        runtime
-            .engine
-            .pending_restore
-            .take_if(|generation| *generation == restore.generation)
-            .is_some()
+        let current = runtime.engine.pending_restore == Some(restore.generation);
+        if current {
+            runtime.engine.pending_restore = None;
+        }
+        current
     }
 
     pub(crate) fn finish_reopen_restore(
@@ -312,6 +312,9 @@ impl AppCoordinator {
         true
     }
 }
+
+#[cfg(test)]
+mod quit_tests;
 
 #[cfg(test)]
 mod tests {

@@ -2209,9 +2209,10 @@ impl AppCoordinator {
         engine_window: EngineWindowId,
         engine: &Arc<dyn BrowserEngine>,
     ) -> Option<EngineTabId> {
-        if state
-            .tab(tab.as_str())
-            .is_some_and(|t| matches!(t.page.kind, PageKind::Frozen { .. }))
+        if self.is_shutting_down()
+            || state
+                .tab(tab.as_str())
+                .is_some_and(|t| matches!(t.page.kind, PageKind::Frozen { .. }))
         {
             return None;
         }
@@ -2331,7 +2332,7 @@ impl AppCoordinator {
         restore: HistoryRestore,
         saved: Option<Value>,
     ) -> bool {
-        if !self.take_restore(tab, &restore) {
+        if !self.end_restore(tab, &restore) || self.is_shutting_down() {
             return false;
         }
         let state = self.store().snapshot();
