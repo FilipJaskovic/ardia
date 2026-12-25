@@ -530,9 +530,7 @@ test("every clean-up asks the engine which pages hold typed text before it close
     if (built) cleanUps[path] = built.length;
   }
   assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
-    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open on the Mac and Linux; Windows still closes them until #16038, leave warnings are #16032 and WebKit tabs #15957");
-  const switched = [...rust(app), ...rust(ui)].filter((path) => production(read(path)).includes(".sleep_answer_names_typed_text()"));
-  assert.deepEqual(switched, [`${app}/tab_lifecycle/typed_text.rs`], "EngineBackend::sleep_answer_names_typed_text is the one switch that turns this on for Windows (#16038)");
+    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open; leave warnings are #16032 and WebKit tabs #15957");
   const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
   assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
   assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_typed_text\(tabs\)/);
@@ -898,6 +896,19 @@ test("macOS display notifications cannot interrupt a pending Metal frame", () =>
   assert.doesNotMatch(commit, /has_follow_up/, "a missed link deadline must reach the direct presenter");
 });
 
+test("a macOS window shows a renewed layer only together with its first frame, and never under the window lock", () => {
+  const folder = "third_party/gpui/gpui_macos/src/window";
+  const fns = rustFns(maskLiterals(production(read(`${folder}.rs`))));
+  const body = (name, has) => fns.find((fn) => fn.name === name && has.test(fn.body)).body;
+  assert.match(body("recover_frame_source", /needs_new_layer/), /^[^;]*show_renewed_layer\(&self\.0\);[^]*release_chrome_surfaces\(\)[^]*lock\.stop_display_link\(\);\s*if lock\s*\.silent_links\s*\.needs_new_layer\([^]*?lock\.renew_layer\(\);\s*\}\s*lock\.start_display_link\(&self\.0\);/);
+  assert.match(body("show_renewed_layer", /setLayer/), /layer\.retain\(\)\)\s*\};\s*liquid_glass::with_disabled_actions\([^]*addSublayer\([^]*setLayer: &\*renewed\]/, "setLayer: can call back into the view, which takes the window lock");
+  assert.match(body("renew_layer", /forget_layer/), /self\.present_mode\.is_direct\(\)\s*&& self\.renderer\.renew_layer\(\)/, "without direct drawing nothing could draw the first frame while no link may start");
+  assert.match(body("draw_scene", /chrome_transaction/), /let material_changes = needs_full_layout\s*\|\| this\.renewed_layer_unseen\b/, "the first frame of a renewed layer presents with the transaction that shows the layer, also when nothing in the scene changed");
+  assert.match(body("present_and_place", /show_renewed_layer/), /drop\(this\);\s*show_renewed_layer\(&self\.0\);\s*native_views::apply_layout\(/);
+  assert.match(maskLiterals(production(read(`${folder}/deferred_presents.rs`))), /let renewed = super::show_renewed_layer\(window_state\);\s*super::liquid_glass::with_disabled_actions\(\|\| \{\s*present\.present\(\);[^]*?set_presents_with_transaction\(keep_transactional\);\s*if renewed && !in_gesture && lock\.frame_demand\.pending\(\) \{\s*lock\.start_display_link\(window_state\);/, "no link could start while the new layer waited for its frame");
+  assert.match(body("attach_display_link", /MetalFrameSource/), /\|\| self\.renewed_layer_unseen\b/, "macOS never calls a link made for a layer that isn't on screen");
+});
+
 test("macOS screen rates are read in one place, whose worker never asks for the display mode, since macOS can answer late after a wake (#14361)", () => {
   const dir = "third_party/gpui/gpui_macos/src";
   const rates = `${dir}/screen_rates.rs`;
@@ -952,7 +963,32 @@ test("a tab switch wakes its page while earlier chrome frames wait for the GPU",
   assert.doesNotMatch(wake, /deferred_presents\s*\.\s*(?:is_empty|len|holds_layouts?)\s*\(/, "standard-refresh chrome frames are nearly always pending, so gating the wake on them refuses most tab switch wakes");
   assert.match(wake, /target\.warming = true;[\s\S]*?deferred_presents\s*\.revise_layouts\(\|layout\| layout\.forget_placement\(id\)\)/, "layouts planned before the wake must not hide, show or move the woken page when they present");
   const forget = views.find((fn) => fn.name === "forget_placement")?.body;
-  assert.match(forget ?? "", /placements\.retain\(\|\(placed, _, _\)\| \*placed != id\)/, "every queued placement of the woken page goes, so the wake's alpha 0 and warming state stand");
+  assert.match(forget ?? "", /placements\.retain\(\|placed\| placed\.id != id\)/, "every queued placement of the woken page goes, so the wake's alpha 0 and warming state stand");
+});
+
+test("a warped page changes its corners and its warp only with the frame that was drawn for them", () => {
+  const source = maskLiterals(production(read("third_party/gpui/gpui_macos/src/window/native_views.rs")));
+  const problems = (text) => {
+    const views = rustFns(text);
+    const found = [];
+    for (const { name, body } of views) {
+      if (name !== "take_new_corners" && /\bCornerShape::new\s*\(/.test(body)) found.push(`${name} works out a view's corners without asking whether a warp is on screen`);
+      if (!["planned", "set_warp"].includes(name) && /\bwarp\s*\.\s*wanted\b|\bself\s*\.\s*wanted\b/.test(body)) {
+        if (name !== "plan_layout") found.push(`${name} reads the newest warp instead of the one its frame was planned with`);
+      }
+    }
+    const corners = views.find((fn) => fn.name === "take_new_corners")?.body ?? "";
+    if (!/match self\.warp\.shown \{\s*Some\(_\) => \[0\.; 4\],/.test(corners)) found.push("a warp on screen keeps its stage square");
+    return found;
+  };
+  assert.deepEqual(problems(source), []);
+  const broken = (from, to) => {
+    assert.ok(source.includes(from), from);
+    return problems(source.replace(from, to)).length;
+  };
+  assert.equal(broken("let job = attached.warp.show(warp);", "let job = attached.warp.show(attached.warp.wanted.clone());"), 1);
+  assert.equal(broken("match self.warp.shown {", "match self.warp.wanted {"), 2);
+  assert.equal(broken("let corners = target.take_new_corners();", "let corners = CornerShape::new(&placement, target.corner_radii);"), 1);
 });
 
 test("visible IOSurface frames keep their cadence budget without a drawable ID", () => {
@@ -1658,7 +1694,7 @@ test("app and UI files that spawn threads keep their thread::sleep budget", () =
     "scripting.rs": 1,
     "shutdown_watchdog.rs": 1,
     "symbols/mod.rs": 1,
-    "crates/ardia-sync/src/lib.rs": 2,
+    "crates/ardia-sync/src/lib.rs": 1,
     "crates/ardia-webkit/src/page_safety.rs": 1,
   }, "use counted::schedule_under or counted::sleep_under instead of a sleeping thread");
 });
