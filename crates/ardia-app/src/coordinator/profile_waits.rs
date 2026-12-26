@@ -142,6 +142,17 @@ impl Bridge {
 }
 
 impl AppCoordinator {
+    pub(super) fn note_navigation_origin(&self, from: &Tab) {
+        let mut bridge = self.bridge.lock();
+        if bridge.tabs.by_left(&from.id).is_none() && from.live.navigation.is_none() {
+            let origin = bridge.profile_waits.navigation_origin(from);
+            bridge.runtime_mut(&from.id).engine.slide_origin = origin;
+        }
+        let runtime = bridge.runtime_mut(&from.id);
+        let shown = runtime.new_tab_shown.take().is_some();
+        runtime.back_to_new_tab |= from.url.is_empty() || shown;
+    }
+
     pub(super) fn route_slide_shortcut(&self, command: HostCommand) -> Option<HostCommand> {
         let tab = match &command {
             HostCommand::ZoomStep(tab, _)

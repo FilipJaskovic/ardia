@@ -1631,6 +1631,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn blurs_painted_frame(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
     fn knocks_out_shadows(&self) -> bool {
         false
     }

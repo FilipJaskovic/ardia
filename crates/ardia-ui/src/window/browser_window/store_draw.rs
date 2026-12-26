@@ -182,6 +182,13 @@ impl BrowserWindowView {
         slide
     }
 
+    pub(in crate::window) fn follow_requested_profile(&self, profile: &ProfileId, cx: &gpui::App) {
+        if *profile != self.shown_profile {
+            let now = crate::sidebar::motion_clock::now();
+            self.follow_profile(profile, now, !self.reduce_motion(cx));
+        }
+    }
+
     fn prepare_sidebar_peek(&self, window: &Window, cx: &gpui::App) {
         use crate::icon_picker::symbols::SymbolWeight::{Regular, Semibold};
         use crate::primitives::icons::Icon;

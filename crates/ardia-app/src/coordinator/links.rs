@@ -164,17 +164,25 @@ impl AppCoordinator {
         batch: Batch,
         activation: LinkActivation,
     ) -> bool {
-        let front_incognito = crate::links::front_incognito(&self.store.snapshot());
-        self.open_url_seen(url, batch, front_incognito, activation)
+        let arrival = crate::links::LinkArrival {
+            front_incognito: crate::links::front_incognito(&self.store.snapshot()),
+            activation,
+            pointer: None,
+        };
+        self.open_url_seen(url, batch, arrival)
     }
 
     pub(crate) fn open_url_seen(
         &self,
         url: &str,
         batch: Batch,
-        front_incognito: Option<crate::links::FrontIncognito>,
-        activation: LinkActivation,
+        arrival: crate::links::LinkArrival,
     ) -> bool {
+        let crate::links::LinkArrival {
+            front_incognito,
+            activation,
+            pointer,
+        } = arrival;
         self.link_batches.lock().arrived();
         let state = self.store.snapshot();
         let scripted =
@@ -195,6 +203,7 @@ impl AppCoordinator {
         let origin = LinkOrigin {
             return_to: crate::little_handoff::app_for_link(source.bundle_id.as_deref()),
             activation,
+            pointer,
         };
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
@@ -522,7 +531,11 @@ impl AppCoordinator {
                     }
                     if let Some(window) = outcome.window {
                         if kind == WindowKind::LittleArdia {
-                            crate::little_handoff::link_opened(&window, origin.return_to);
+                            crate::little_handoff::link_opened(
+                                &window,
+                                origin.return_to,
+                                origin.pointer,
+                            );
                         }
                         self.focus_link_window(window, origin.activation, true);
                     }
@@ -550,17 +563,6 @@ impl AppCoordinator {
             }
             _ => {}
         }
-    }
-
-    pub(super) fn note_navigation_origin(&self, from: &ardia_state::tabs::Tab) {
-        let mut bridge = self.bridge.lock();
-        if bridge.tabs.by_left(&from.id).is_none() && from.live.navigation.is_none() {
-            let origin = bridge.profile_waits.navigation_origin(from);
-            bridge.runtime_mut(&from.id).engine.slide_origin = origin;
-        }
-        let runtime = bridge.runtime_mut(&from.id);
-        let shown = runtime.new_tab_shown.take().is_some();
-        runtime.back_to_new_tab |= from.url.is_empty() || shown;
     }
 
     pub(super) fn show_new_tab_behind(&self, tab: &TabId) -> bool {

@@ -74,6 +74,7 @@ pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> C
         | SetTabLayout
         | ToggleSidebarSide
         | ToggleSidebar
+        | ToggleSidePanel
         | ToggleCompactToolbar
         | TogglePinnedFold
         | OpenSplitPane
@@ -179,6 +180,25 @@ pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> C
         | Minimize
         | Zoom => CommandHome::Window,
     }
+}
+
+pub fn opens_its_own_window(command: Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        NewWindow
+            | NewIncognitoWindow
+            | NewLittleArdia
+            | SearchWithLittleArdia
+            | ReopenClosedWindow
+            | ImportBrowserData
+            | ShowOnboarding
+            | PluginInspector
+    )
+}
+
+pub fn id_opens_its_own_window(id: &str) -> bool {
+    Command::parse_id(id).is_some_and(|(command, _)| opens_its_own_window(command))
 }
 
 pub fn home_of(id: &str) -> Option<CommandHome> {
