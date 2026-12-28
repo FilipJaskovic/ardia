@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,7 +15,7 @@ const SCRIPTS = {
   ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
   gpui: new URL("../../crates/app/resources/ubo.sh", import.meta.url),
 };
-const UBO_PATCHES = { ardiacore: "55", gpui: "55" };
+const UBO_PATCHES = { ardiacore: "56", gpui: "56" };
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -287,6 +287,8 @@ test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { t
       assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), `${name}: no 2s update at launch`);
       assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3, name);
       assert.match(readFileSync(new URL("js/storage.js", built.ext), "utf8"), /io\.get\('ublock-badlists', \{ favorLocal: true \}\)/, name);
+      const { contentURL } = JSON.parse(readFileSync(new URL("assets/assets.json", built.ext), "utf8"))["ublock-badlists"];
+      assert.ok(contentURL.some((url) => !/^https?:/.test(url) && existsSync(new URL(url, built.ext))), `${name}: the bundle has the badlists`);
       await assertPackedSelfie(fileURLToPath(new URL("js", built.ext)), name);
     } finally {
       built.remove();

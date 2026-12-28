@@ -8,7 +8,7 @@ UBO_VERSION="1.77.4-5"
 UBO_ASSET_ID="850907705"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="55"
+UBO_PATCH="56"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 py="$(command -v python3 || command -v python)"
@@ -1365,6 +1365,60 @@ patch("js/storage.js",
       "            ubolog(reason);\n"
       "        }\n"
       "        ubolog('Filtering engine selfie not available');\n")
+patch("js/assets.js",
+      "assets.isUpdating = function() {\n",
+      "assets.ardiaUpdateRunning = ( ) => updaterStatus !== undefined;\n"
+      "\n"
+      "assets.isUpdating = function() {\n")
+patch("js/storage.js",
+      "        chosenListKeys = µb.selectedFilterLists.slice();\n",
+      "        chosenListKeys = µb.selectedFilterLists.slice();\n"
+      "        µb.ardiaListsOutdated = false;\n")
+patch("js/storage.js",
+      "        if ( loadingPromise instanceof Promise ) { return loadingPromise; }\n",
+      "        if ( loadingPromise instanceof Promise ) {\n"
+      "            µb.ardiaListsOutdated = true;\n"
+      "            return loadingPromise;\n"
+      "        }\n")
+patch("js/storage.js",
+      "        //   likely no longer valid.\n"
+      "        this.selfieManager.destroy();\n",
+      "        //   likely no longer valid.\n"
+      "        if ( cached && [ ...this.selectedFilterLists, 'ublock-badlists' ].includes(details.assetKey) ) {\n"
+      "            this.ardiaListsOutdated = true;\n"
+      "        }\n"
+      "        this.selfieManager.destroy();\n")
+patch("js/storage.js",
+      "        if ( details.assetKeys.length !== 0 ) {\n",
+      "        if ( details.assetKeys.length !== 0 || this.ardiaListsOutdated ) {\n")
+patch("js/storage.js",
+      "        if ( µb.ardiaBuiltFrom === undefined ) { return; }\n",
+      "        if ( µb.ardiaBuiltFrom === undefined ) { return; }\n"
+      "        if ( µb.ardiaListsOutdated ) {\n"
+      "            if ( io.ardiaUpdateRunning() === false ) { µb.loadFilterLists(); }\n"
+      "            return;\n"
+      "        }\n"
+      "        if ( saving ) { return; }\n"
+      "        const before = timesDestroyed;\n")
+patch("js/storage.js",
+      "        await Promise.all([\n            io.toCache('selfie/staticArdia2Main', {\n",
+      "        saving = true;\n"
+      "        try {\n"
+      "        await Promise.all([\n            io.toCache('selfie/staticArdia2Main', {\n")
+patch("js/storage.js",
+      "        ]);\n        µb.selfieIsInvalid = false;\n",
+      "        ]);\n"
+      "        µb.selfieIsInvalid = false;\n"
+      "        } finally {\n"
+      "            saving = false;\n"
+      "            if ( timesDestroyed !== before ) { destroy(); }\n"
+      "        }\n")
+patch("js/storage.js",
+      "    const destroy = function(options = {}) {\n",
+      "    let saving = false;\n"
+      "    let timesDestroyed = 0;\n"
+      "    const destroy = function(options = {}) {\n"
+      "        timesDestroyed += 1;\n")
 PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
