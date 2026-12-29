@@ -80,10 +80,8 @@ fn selected_rows_are_deleted_after_confirming(cx: &mut TestAppContext) {
     let first = {
         let profile = profile(&browser);
         let state = browser.state();
-        let entries = crate::pages::history_model::entries_newest_first(
-            state.history_of(&profile).map(|h| h.as_ref()),
-        );
-        entries[0].url.clone()
+        let history = state.history_of(&profile).expect("history");
+        history.recent(1)[0].url.clone()
     };
     hover(&browser, cx, "history-link-0");
     browser.click(cx, "history-check-0");
@@ -336,6 +334,24 @@ fn native_row_menus_run_the_chosen_item(cx: &mut TestAppContext) {
     assert!(shown[5].alternate);
     assert!(history_urls(&browser).is_empty());
     assert!(browser.bounds(cx, "history-menu").is_none());
+}
+
+#[gpui::test]
+fn the_menu_of_checked_rows_lists_the_newest_page_first(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = seed_pages(&browser, cx, 11, |i| format!("Page {i}"));
+    assert!(urls[10] < urls[2], "by name, the older page comes first");
+    hover(&browser, cx, "history-link-10");
+    browser.click(cx, "history-check-10");
+    browser.click(cx, "history-check-2");
+    browser.host.set_menu_pick(Some(Some("copy".to_owned())));
+    let row = browser.drawn(cx, "history-link-10");
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some([&*urls[2], &*urls[10]].join("\n")));
 }
 
 #[gpui::test]
