@@ -254,6 +254,10 @@ fn compare_with_clock(steps: &[u8], history: &History, tick: i64) {
                 10 => d.engine.failing.lock().push("ac_history_add".into()),
                 11 => d.edit(|h| h.record_visit("https://b.example/", "B", None, now)),
                 13 => d.state.rebase = Some(vec![]),
+                22 | 23 => d.edit(|h| {
+                    let url = ["https://q.example?x=1", "https://q.example/?x=1"];
+                    h.record_visit(url[usize::from(op - 22)], "Query", None, now);
+                }),
                 16..=19 => {
                     let host = d.cx.host.clone();
                     d.engine.answer(move |name, _| {
@@ -306,6 +310,13 @@ fn edits_during_remote_add_match_full_views() {
         let mut history = History::default();
         history.record_visit("https://kept.example/", "Kept", None, START);
         compare(&[4, 31, 30, 0, edit, 31, 30, 31], history);
+    }
+}
+
+#[test]
+fn a_page_cleared_while_its_twin_arrives_is_deleted_everywhere() {
+    for (kept, arriving) in [(45, 46), (47, 44)] {
+        compare(&[kept, arriving, 39, 31, 30, 31], History::default());
     }
 }
 
@@ -363,7 +374,7 @@ fn remote_visit_at_capacity_matches_full_views() {
             earlier_visit: None,
         }
     }));
-    compare(&[0, 31, 5, 30], history);
+    compare(&[0, 31, 31, 5, 30], history);
 }
 
 #[test]
