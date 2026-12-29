@@ -4,7 +4,9 @@ mod bundle;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{AnyThread, class, define_class, msg_send, sel};
@@ -18,7 +20,9 @@ use super::{
 };
 use crate::bundle_icon::WRITTEN_KEY;
 use crate::control_scope::PerScope;
-use crate::dock_default::{DefaultDock, DockDraws, LaunchIcon};
+use crate::dock_default::{DefaultDock, LaunchIcon};
+use crate::dock_draws::{DockDraws, Turn};
+use crate::host_window::SLIDE_RECHECK;
 use bundle::{helper_writers, icns_decodes, stored_pairs, writer};
 use theme::winter_icon::WinterIconThemeKey;
 
@@ -328,20 +332,20 @@ pub fn note_launch() {
 
 static DOCK_DRAWS: DockDraws = DockDraws::new();
 
-pub fn show(id: &str) {
+pub fn show(id: &str, sliding: impl Fn() -> bool + Send + 'static) {
     let draw = DOCK_DRAWS.begin();
     LAUNCH_ICON.note_shown(id);
     match (id, LAUNCH_ICON.for_default()) {
         ("default", DefaultDock::LeaveUsersIcon) => {}
         ("default", default_dock) => {
-            match crate::platform::active_icon_theme::active_theme_override() {
-                Some(key) => draw_dock(draw, default_dock, move || tinted_pixels(key)),
-                None => show_untinted(default_dock),
-            }
+            let key = crate::platform::active_icon_theme::active_theme_override();
+            draw_dock(draw, default_dock, sliding, move || tinted_pixels(key?));
         }
         _ => {
             let bytes = artwork(id);
-            draw_dock(draw, DefaultDock::Reset, move || dock_pixels(bytes?));
+            draw_dock(draw, DefaultDock::Reset, sliding, move || {
+                dock_pixels(bytes?)
+            });
         }
     }
 }
@@ -381,6 +385,7 @@ fn tinted_pixels(key: WinterIconThemeKey) -> Option<CFRetained<CGImage>> {
 fn draw_dock(
     draw: u64,
     fallback: DefaultDock,
+    sliding: impl Fn() -> bool + Send + 'static,
     prepare: impl FnOnce() -> Option<CFRetained<CGImage>> + Send + 'static,
 ) {
     let carried = crate::counted::carried();
@@ -392,14 +397,11 @@ fn draw_dock(
                 return;
             }
             let pixels = prepare();
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                if !DOCK_DRAWS.is_latest(draw) {
-                    return;
-                }
-                match pixels {
+            DispatchQueue::main().exec_async(move || {
+                draw_once_still(draw, Duration::ZERO, sliding, move || match pixels {
                     Some(pixels) => set_app_icon(Some(&dock_image(&pixels))),
                     None => show_untinted(fallback),
-                }
+                });
             });
         });
     if drawing.is_err() {
@@ -407,8 +409,26 @@ fn draw_dock(
     }
 }
 
+fn draw_once_still(
+    draw: u64,
+    waited: Duration,
+    sliding: impl Fn() -> bool + Send + 'static,
+    show: impl FnOnce() + Send + 'static,
+) {
+    match DOCK_DRAWS.turn(draw, waited, &sliding) {
+        Turn::Drop => {}
+        Turn::Draw => show(),
+        Turn::LookAgain => {
+            let next = DispatchTime::try_from(SLIDE_RECHECK).unwrap_or(DispatchTime::NOW);
+            let _ = DispatchQueue::main().after(next, move || {
+                draw_once_still(draw, waited + SLIDE_RECHECK, sliding, show);
+            });
+        }
+    }
+}
+
 pub fn apply(id: &str, picked: Option<&str>) {
-    show(id);
+    show(id, || false);
     if !super::changes_the_bundle() {
         return;
     }
