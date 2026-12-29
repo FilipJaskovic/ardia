@@ -104,7 +104,10 @@ What stays:
 
 ## One visit from another device
 
-After one page arrives, the next look at history reads only that page (`try_incremental` in `adapters/history/extract.rs`).
+After one page arrives, the next look at history reads only that page if nothing else in history changed (`try_incremental` in
+`adapters/history/extract.rs`). Otherwise it reads all of it: after a second change or a removal, on a new day, at the limit of
+100,000 pages, when a page moves to another address, and while sync joins, rebases, recovers or retries an apply.
+
 `HistoryExtractAnchor::source` is never read on purpose: the weak reference keeps the last list's address taken, because
 `source_of` recognises a list by its address (#18483, #19317). It can go once `source_of` stops using addresses.
 
