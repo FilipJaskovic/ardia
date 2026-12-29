@@ -106,7 +106,7 @@ What stays:
 
 After one page arrives, the next look at history reads only that page (`try_incremental` in `adapters/history/extract.rs`).
 `HistoryExtractAnchor::source` is never read on purpose: the weak reference keeps the last list's address taken, because
-`source_of` recognises a list by its address (#18483). It can go once `source_of` stops using addresses.
+`source_of` recognises a list by its address (#18483, #19317). It can go once `source_of` stops using addresses.
 
 ## A page visited at two addresses
 
