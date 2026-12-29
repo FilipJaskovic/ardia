@@ -1,10 +1,13 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{Datelike, Local, LocalResult, NaiveDate, TimeZone, Timelike};
 use state::history::{History, HistoryEntry, SharedEntry};
 use state::omnibox::url::{app_url_origin, display_host, display_url, host_of};
+
+use crate::primitives::virtual_list::sections::Sections;
 
 pub const ROW_HEIGHT: f32 = 38.0;
 pub const DAY_HEADER: f32 = 44.0;
@@ -258,22 +261,25 @@ impl AsRef<str> for HistoryRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum HistoryItem {
-    Day(usize),
-    Row(usize),
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryLayout {
     pub days: Vec<String>,
     pub rows: Vec<HistoryRow>,
-    pub items: Vec<HistoryItem>,
+    pub first_rows: Rc<[usize]>,
 }
 
 impl HistoryLayout {
     pub fn urls(&self) -> Vec<String> {
         self.rows.iter().map(|row| row.url.clone()).collect()
+    }
+
+    pub fn sections(&self) -> Sections {
+        Sections {
+            first_rows: Rc::clone(&self.first_rows),
+            rows: self.rows.len(),
+            header_height: DAY_HEADER,
+            row_height: ROW_HEIGHT,
+        }
     }
 }
 
@@ -362,7 +368,7 @@ fn layout_entries(
 ) -> HistoryLayout {
     let mut layout = HistoryLayout::default();
     layout.rows.reserve(count);
-    layout.items.reserve(count);
+    let mut first_rows = Vec::new();
     let (mut from, mut to) = (i64::MAX, i64::MIN);
     for entry in entries {
         let first = entry.last_visit < from || entry.last_visit >= to;
@@ -373,9 +379,8 @@ fn layout_entries(
                 previous.last = true;
             }
             layout.days.push(day_label(from, now));
-            layout.items.push(HistoryItem::Day(layout.days.len() - 1));
+            first_rows.push(layout.rows.len());
         }
-        layout.items.push(HistoryItem::Row(layout.rows.len()));
         layout.rows.push(HistoryRow {
             entry,
             day: layout.days.len() - 1,
@@ -386,6 +391,7 @@ fn layout_entries(
     if let Some(previous) = layout.rows.last_mut() {
         previous.last = true;
     }
+    layout.first_rows = first_rows.into();
     layout
 }
 
@@ -663,6 +669,7 @@ pub fn history_row_menu(count: usize, alternate: bool) -> Vec<Vec<(RowMenuItem, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::primitives::virtual_list::sections::Place;
 
     fn entry(url: &str, title: &str, at: i64) -> HistoryEntry {
         HistoryEntry {
@@ -710,6 +717,31 @@ mod tests {
     }
 
     #[test]
+    fn rows_and_day_headers_are_listed_as_tall_as_they_draw() {
+        use crate::primitives::virtual_list::SETTLE_SLOP;
+        for percent in (80..=150).step_by(5) {
+            let interface = percent as f32 / 100.0;
+            crate::scale::set(interface);
+            for step in 120..=360 {
+                let display = step as f32 / 120.0;
+                let listed = HistoryLayout::default().sections().drawn_on(display);
+                for (height, listed) in [
+                    (ROW_HEIGHT, listed.row_height),
+                    (DAY_HEADER, listed.header_height),
+                ] {
+                    let drawn = crate::scale::snap_to_device(height * interface, display);
+                    let off = (drawn / interface - listed).abs();
+                    assert!(off <= SETTLE_SLOP, "{height} at {percent}% on {display}x");
+                    if step % 30 == 0 {
+                        assert_eq!(listed, height, "{percent}% on {display}x");
+                    }
+                }
+            }
+        }
+        crate::scale::set(1.0);
+    }
+
+    #[test]
     fn history_groups_by_day_and_filters_every_word() {
         let noon = Local
             .with_ymd_and_hms(2026, 11, 26, 12, 0, 0)
@@ -724,12 +756,15 @@ mod tests {
         let refs: Vec<&HistoryEntry> = list.iter().collect();
         let layout = layout_history(&refs, "", noon);
         assert_eq!(layout.days.len(), 2);
-        assert_eq!(layout.items.len(), 5);
+        let sections = layout.sections();
+        let order: Vec<_> = (0..6).map(|ix| sections.place(ix)).collect();
+        let (header, row) = (|at| Some(Place::Header(at)), |at| Some(Place::Row(at)));
+        assert_eq!(order, [header(0), row(0), row(1), header(1), row(2), None]);
         assert!(layout.rows[0].first && !layout.rows[0].last);
         assert!(layout.rows[1].last && layout.rows[2].first && layout.rows[2].last);
         let found = layout_history(&refs, "rust  BLOG", noon);
         assert_eq!(found.urls(), urls(&["https://c.example/"]));
-        assert!(matches!(found.items[1], HistoryItem::Row(0)));
+        assert_eq!(found.sections().place(1), Some(Place::Row(0)));
         assert!(layout_history(&refs, "nothing", noon).rows.is_empty());
     }
 
