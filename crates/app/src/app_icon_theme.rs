@@ -154,7 +154,7 @@ pub(crate) fn themed_icon_png(key: WinterIconThemeKey, size: u32) -> Option<Vec<
 
 pub(crate) fn sync_theme(
     seed: Option<(RgbaColor, bool)>,
-    sliding: impl Fn() -> bool + Send + 'static,
+    sliding: impl Fn() -> bool + Clone + Send + 'static,
 ) -> bool {
     let next = pack_theme(seed.map(|(color, dark)| WinterIconThemeKey::from_rgba(color, dark)));
     if with_active_theme(|slot| slot.swap(next, Ordering::AcqRel)) == next {

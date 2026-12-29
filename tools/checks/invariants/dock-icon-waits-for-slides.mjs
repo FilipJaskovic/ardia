@@ -11,6 +11,7 @@ test("the Dock icon is only drawn after asking whether a sidebar slides", () => 
   const draws = bodyOf("app_icon_choice/macos.rs", "draw_dock");
   assert.match(draws, /set_app_icon\(Some\(&icon_image\([^)]*DOCK_ICON_POINTS\)/, "at 512 points AppKit first scales the icon up to 1024 pixels, which makes drawing it about four times slower");
   assert.match(draws, /\.draw_once_still\([^;]*\bsliding\b/, "a tinted icon waits for the slide");
+  assert.doesNotMatch(draws.replace(/None => show_untinted\(fallback\)/, ""), /\bshow_untinted\(/, "worker failure must use the same queued draw as missing pixels");
   const elsewhere = production(read(dock)).replace(draws, "").replace(bodyOf("app_icon_choice/macos.rs", "show_untinted"), "");
   assert.doesNotMatch(elsewhere, /(?<!fn )\b(?:set_app_icon|show_untinted)\(/, "only draw_dock and its show_untinted draw the Dock icon");
   assert.doesNotMatch(bodyOf("app_icon_choice/macos.rs", "show"), /set_app_icon\(|show_untinted\(/, "a shortcut starts its slide after the pump that asks for the icon, so the look happens on a later turn");

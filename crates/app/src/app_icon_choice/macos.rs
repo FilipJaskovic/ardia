@@ -332,7 +332,7 @@ pub fn note_launch() {
 
 static DOCK_DRAWS: DockDraws = DockDraws::new();
 
-pub fn show(id: &str, sliding: impl Fn() -> bool + Send + 'static) {
+pub fn show(id: &str, sliding: impl Fn() -> bool + Clone + Send + 'static) {
     let draw = DOCK_DRAWS.begin();
     LAUNCH_ICON.note_shown(id);
     match (id, LAUNCH_ICON.for_default()) {
@@ -385,9 +385,19 @@ fn tinted_pixels(key: WinterIconThemeKey) -> Option<CFRetained<CGImage>> {
 fn draw_dock(
     draw: u64,
     fallback: DefaultDock,
-    sliding: impl Fn() -> bool + Send + 'static,
+    sliding: impl Fn() -> bool + Clone + Send + 'static,
     prepare: impl FnOnce() -> Option<CFRetained<CGImage>> + Send + 'static,
 ) {
+    let queue_draw = move |pixels: Option<CFRetained<CGImage>>| {
+        DispatchQueue::main().exec_async(move || {
+            let show = move || match pixels {
+                Some(pixels) => set_app_icon(Some(&icon_image(&pixels, DOCK_ICON_POINTS))),
+                None => show_untinted(fallback),
+            };
+            DOCK_DRAWS.draw_once_still(draw, Duration::ZERO, on_main_later, sliding, show);
+        });
+    };
+    let queue_fallback = queue_draw.clone();
     let carried = crate::counted::carried();
     let drawing = std::thread::Builder::new()
         .name("ardia-dock-icon".into())
@@ -396,17 +406,10 @@ fn draw_dock(
             if !DOCK_DRAWS.is_latest(draw) {
                 return;
             }
-            let pixels = prepare();
-            DispatchQueue::main().exec_async(move || {
-                let show = move || match pixels {
-                    Some(pixels) => set_app_icon(Some(&icon_image(&pixels, DOCK_ICON_POINTS))),
-                    None => show_untinted(fallback),
-                };
-                DOCK_DRAWS.draw_once_still(draw, Duration::ZERO, on_main_later, sliding, show);
-            });
+            queue_draw(prepare());
         });
     if drawing.is_err() {
-        show_untinted(fallback);
+        queue_fallback(None);
     }
 }
 

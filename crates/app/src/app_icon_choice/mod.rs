@@ -296,7 +296,7 @@ pub(crate) fn platform_bundle_icon_name() -> Option<String> {
     platform::bundle_icon_name()
 }
 
-pub(crate) fn show_default(sliding: impl Fn() -> bool + Send + 'static) {
+pub(crate) fn show_default(sliding: impl Fn() -> bool + Clone + Send + 'static) {
     if shown() == "default" {
         platform::show("default", sliding);
     }
