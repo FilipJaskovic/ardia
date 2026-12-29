@@ -21,8 +21,7 @@ use super::{
 use crate::bundle_icon::WRITTEN_KEY;
 use crate::control_scope::PerScope;
 use crate::dock_default::{DefaultDock, LaunchIcon};
-use crate::dock_draws::{DockDraws, Turn};
-use crate::host_window::SLIDE_RECHECK;
+use crate::dock_draws::DockDraws;
 use bundle::{helper_writers, icns_decodes, stored_pairs, writer};
 use theme::winter_icon::WinterIconThemeKey;
 
@@ -399,10 +398,11 @@ fn draw_dock(
             }
             let pixels = prepare();
             DispatchQueue::main().exec_async(move || {
-                draw_once_still(draw, Duration::ZERO, sliding, move || match pixels {
+                let show = move || match pixels {
                     Some(pixels) => set_app_icon(Some(&icon_image(&pixels, DOCK_ICON_POINTS))),
                     None => show_untinted(fallback),
-                });
+                };
+                DOCK_DRAWS.draw_once_still(draw, Duration::ZERO, on_main_later, sliding, show);
             });
         });
     if drawing.is_err() {
@@ -410,22 +410,9 @@ fn draw_dock(
     }
 }
 
-fn draw_once_still(
-    draw: u64,
-    waited: Duration,
-    sliding: impl Fn() -> bool + Send + 'static,
-    show: impl FnOnce() + Send + 'static,
-) {
-    match DOCK_DRAWS.turn(draw, waited, &sliding) {
-        Turn::Drop => {}
-        Turn::Draw => show(),
-        Turn::LookAgain => {
-            let next = DispatchTime::try_from(SLIDE_RECHECK).unwrap_or(DispatchTime::NOW);
-            let _ = DispatchQueue::main().after(next, move || {
-                draw_once_still(draw, waited + SLIDE_RECHECK, sliding, show);
-            });
-        }
-    }
+fn on_main_later(by: Duration, look: Box<dyn FnOnce() + Send>) {
+    let next = DispatchTime::try_from(by).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(next, look);
 }
 
 pub fn apply(id: &str, picked: Option<&str>) {

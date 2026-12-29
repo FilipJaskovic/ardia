@@ -1,14 +1,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::host_window::SLIDE_RECHECK;
+
 pub const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Turn {
-    Drop,
-    LookAgain,
-    Draw,
-}
+pub type Later = fn(Duration, Box<dyn FnOnce() + Send>);
 
 #[derive(Default)]
 pub struct DockDraws(AtomicU64);
@@ -26,22 +23,32 @@ impl DockDraws {
         self.0.load(Ordering::Acquire) == draw
     }
 
-    pub fn turn(&self, draw: u64, waited: Duration, sliding: impl FnOnce() -> bool) -> Turn {
+    pub fn draw_once_still(
+        &'static self,
+        draw: u64,
+        waited: Duration,
+        later: Later,
+        sliding: impl Fn() -> bool + Send + 'static,
+        show: impl FnOnce() + Send + 'static,
+    ) {
         if !self.is_latest(draw) {
-            Turn::Drop
-        } else if waited < LONGEST_WAIT && sliding() {
-            Turn::LookAgain
-        } else {
-            Turn::Draw
+            return;
         }
+        if waited >= LONGEST_WAIT || !sliding() {
+            return show();
+        }
+        let look_again =
+            move || self.draw_once_still(draw, waited + SLIDE_RECHECK, later, sliding, show);
+        later(SLIDE_RECHECK, Box::new(look_again));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
-    const LOOK_AGAIN: u64 = 100;
+    const LOOK_AGAIN: u64 = SLIDE_RECHECK.as_millis() as u64;
     const SLIDE: u64 = 250;
 
     #[derive(Clone, Copy)]
@@ -53,62 +60,58 @@ mod tests {
         Quit,
     }
 
-    struct Waiting {
-        at: u64,
-        draw: u64,
-        icon: &'static str,
-        waits: bool,
-        waited: u64,
+    type Timer = (u64, Box<dyn FnOnce() + Send>);
+
+    thread_local! {
+        static NOW: Cell<u64> = const { Cell::new(0) };
+        static SLIDING_UNTIL: Cell<u64> = const { Cell::new(0) };
+        static TIMERS: RefCell<Vec<Timer>> = const { RefCell::new(Vec::new()) };
+        static DRAWN: RefCell<Vec<(u64, &'static str)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn later(by: Duration, look: Box<dyn FnOnce() + Send>) {
+        let at = NOW.get() + by.as_millis() as u64;
+        TIMERS.with_borrow_mut(|timers| timers.push((at, look)));
     }
 
     fn dock(events: &[(u64, Event)]) -> Vec<(u64, &'static str)> {
-        let draws = DockDraws::new();
+        let draws: &'static DockDraws = Box::leak(Box::default());
         let mut events = events.to_vec();
-        let mut waiting: Vec<Waiting> = Vec::new();
-        let mut sliding_until = 0;
-        let mut drawn = Vec::new();
+        SLIDING_UNTIL.set(0);
+        TIMERS.take();
+        DRAWN.take();
         for now in 0..2_000 {
+            NOW.set(now);
             while events.first().is_some_and(|(at, _)| *at == now) {
                 let (icon, waits) = match events.remove(0).1 {
                     Event::Slide(lasts) => {
-                        sliding_until = now + lasts;
+                        SLIDING_UNTIL.set(now.saturating_add(lasts));
                         continue;
                     }
                     Event::Hide => {
-                        sliding_until = 0;
+                        SLIDING_UNTIL.set(0);
                         continue;
                     }
-                    Event::Quit => return drawn,
+                    Event::Quit => return DRAWN.take(),
                     Event::Follow(icon) => (icon, true),
                     Event::Pick(icon) => (icon, false),
                 };
-                waiting.push(Waiting {
-                    at: now,
-                    draw: draws.begin(),
-                    icon,
-                    waits,
-                    waited: 0,
-                });
+                let draw = draws.begin();
+                let start = move || {
+                    let sliding = move || waits && NOW.get() < SLIDING_UNTIL.get();
+                    let show = move || DRAWN.with_borrow_mut(|drawn| drawn.push((NOW.get(), icon)));
+                    draws.draw_once_still(draw, Duration::ZERO, later, sliding, show);
+                };
+                later(Duration::ZERO, Box::new(start));
             }
-            for mut held in std::mem::take(&mut waiting) {
-                if held.at > now {
-                    waiting.push(held);
-                    continue;
-                }
-                let waited = Duration::from_millis(held.waited);
-                match draws.turn(held.draw, waited, || held.waits && now < sliding_until) {
-                    Turn::Drop => {}
-                    Turn::Draw => drawn.push((now, held.icon)),
-                    Turn::LookAgain => {
-                        held.at += LOOK_AGAIN;
-                        held.waited += LOOK_AGAIN;
-                        waiting.push(held);
-                    }
-                }
+            let due = |timer: &mut Timer| timer.0 <= now;
+            let due: Vec<_> = TIMERS.with_borrow_mut(|timers| timers.extract_if(.., due).collect());
+            for (_, look) in due {
+                look();
             }
         }
-        assert!(waiting.is_empty(), "no icon waits forever");
-        drawn
+        assert!(TIMERS.take().is_empty(), "no icon waits forever");
+        DRAWN.take()
     }
 
     use Event::{Follow, Hide, Pick, Quit, Slide};
