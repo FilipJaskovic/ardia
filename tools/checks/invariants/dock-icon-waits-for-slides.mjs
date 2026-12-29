@@ -9,7 +9,7 @@ test("the Dock icon is only drawn after asking whether a sidebar slides", () => 
   const setters = rust(app).filter((path) => /\bsetApplicationIconImage\b/.test(production(read(path))));
   assert.deepEqual(setters, [dock], "drawing the Dock icon takes two to three frames, so only set_app_icon does it");
   const draws = bodyOf("app_icon_choice/macos.rs", "draw_dock");
-  assert.match(draws, /draw_once_still\(draw, Duration::ZERO, sliding, move \|\| match pixels \{\s*Some\(pixels\) => set_app_icon\(/);
+  assert.match(draws, /draw_once_still\(draw, Duration::ZERO, sliding, move \|\| match pixels \{\s*Some\(pixels\) => set_app_icon\(Some\(&icon_image\(&pixels, DOCK_ICON_POINTS\)\)\)/, "at 512 points AppKit first scales the icon up to 1024 pixels, which makes drawing it about four times slower");
   const code = production(read(dock));
   assert.equal([...code.matchAll(/(?<!fn )\bset_app_icon\(/g)].length, 3, "draw_dock and show_untinted are the only callers");
   assert.equal([...code.matchAll(/(?<!fn )\bshow_untinted\(/g)].length, 2, "a waiting draw, or no thread to draw on");

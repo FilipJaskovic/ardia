@@ -104,14 +104,15 @@ fn bundle_path() -> Option<PathBuf> {
 }
 
 const DOCK_ICON_PIXELS: u32 = 512;
+const DOCK_ICON_POINTS: f64 = DOCK_ICON_PIXELS as f64 / 2.0;
 
 fn dock_pixels(bytes: &[u8]) -> Option<CFRetained<CGImage>> {
     let pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
     crate::native_ui::platform::premultiplied_image(pixels.into_rgba8())
 }
 
-fn dock_image(pixels: &CGImage) -> Retained<NSImage> {
-    NSImage::initWithCGImage_size(NSImage::alloc(), pixels, NSSize::new(0.0, 0.0))
+fn icon_image(pixels: &CGImage, points: f64) -> Retained<NSImage> {
+    NSImage::initWithCGImage_size(NSImage::alloc(), pixels, NSSize::new(points, points))
 }
 
 fn artwork(id: &str) -> Option<&'static [u8]> {
@@ -119,7 +120,7 @@ fn artwork(id: &str) -> Option<&'static [u8]> {
 }
 
 fn image_of(id: &str) -> Option<Retained<NSImage>> {
-    dock_pixels(artwork(id)?).as_deref().map(dock_image)
+    dock_pixels(artwork(id)?).map(|pixels| icon_image(&pixels, 0.0))
 }
 
 fn resource_icon() -> Option<Retained<AnyObject>> {
@@ -399,7 +400,7 @@ fn draw_dock(
             let pixels = prepare();
             DispatchQueue::main().exec_async(move || {
                 draw_once_still(draw, Duration::ZERO, sliding, move || match pixels {
-                    Some(pixels) => set_app_icon(Some(&dock_image(&pixels))),
+                    Some(pixels) => set_app_icon(Some(&icon_image(&pixels, DOCK_ICON_POINTS))),
                     None => show_untinted(fallback),
                 });
             });
