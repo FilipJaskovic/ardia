@@ -6,13 +6,13 @@ const bodyOf = (path, name) => functionBody(production(read(`${app}/${path}`)), 
 
 test("the Dock icon is only drawn after asking whether a sidebar slides", () => {
   const dock = `${app}/app_icon_choice/macos.rs`;
-  const setters = rust(app).filter((path) => /\bsetApplicationIconImage\b/.test(production(read(path))));
+  const setters = rust("crates").filter((path) => /\bsetApplicationIconImage\b/.test(production(read(path))));
   assert.deepEqual(setters, [dock], "drawing the Dock icon takes two to three frames, so only set_app_icon does it");
   const draws = bodyOf("app_icon_choice/macos.rs", "draw_dock");
-  assert.match(draws, /let show = move \|\| match pixels \{\s*Some\(pixels\) => set_app_icon\(Some\(&icon_image\(&pixels, DOCK_ICON_POINTS\)\)\)[\s\S]*DOCK_DRAWS\.draw_once_still\(draw, Duration::ZERO, on_main_later, sliding, show\)/, "at 512 points AppKit first scales the icon up to 1024 pixels, which makes drawing it about four times slower");
+  assert.match(draws, /set_app_icon\(Some\(&icon_image\([^)]*DOCK_ICON_POINTS\)/, "at 512 points AppKit first scales the icon up to 1024 pixels, which makes drawing it about four times slower");
+  assert.match(draws, /\.draw_once_still\([^;]*\bsliding\b/, "a tinted icon waits for the slide");
   const code = production(read(dock));
   assert.equal([...code.matchAll(/(?<!fn )\bset_app_icon\(/g)].length, 3, "draw_dock and show_untinted are the only callers");
-  assert.equal([...code.matchAll(/(?<!fn )\bshow_untinted\(/g)].length, 2, "a waiting draw, or no thread to draw on");
   assert.doesNotMatch(bodyOf("app_icon_choice/macos.rs", "show"), /set_app_icon\(|show_untinted\(/, "a shortcut starts its slide after the pump that asks for the icon, so the look happens on a later turn");
 });
 

@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_during_a_slide_draws_nothing() {
+    fn an_icon_that_still_waits_is_not_drawn_before_a_quit() {
         let quit = [(0, Slide(SLIDE)), (0, Follow("b")), (50, Quit)];
         assert_eq!(dock(&quit), []);
     }
@@ -185,7 +185,7 @@ mod tests {
         const ICONS: [&str; 5] = ["0", "1", "2", "3", "4"];
         for mut code in 0..5usize.pow(5) {
             let (mut events, mut sliding_until, mut newest) = (Vec::new(), 0, None);
-            let mut pick_times = Vec::new();
+            let mut picks = Vec::new();
             let mut slides = Vec::new();
             for (step, icon) in ICONS.into_iter().enumerate() {
                 let at = step as u64 * 70;
@@ -202,7 +202,7 @@ mod tests {
                     }
                     2 => {
                         events.push((at, Pick(icon)));
-                        pick_times.push(at);
+                        picks.push((at, icon));
                         newest = Some(icon);
                     }
                     3 => {
@@ -217,10 +217,10 @@ mod tests {
             }
             let drawn = dock(&events);
             assert_eq!(drawn.last().map(|(_, icon)| *icon), newest, "{drawn:?}");
-            for (at, icon) in &drawn {
+            for draw in &drawn {
                 assert!(
-                    pick_times.contains(at) || !slides.iter().any(|slide| slide.contains(at)),
-                    "{icon} was drawn at {at} during a slide: {drawn:?}"
+                    picks.contains(draw) || !slides.iter().any(|slide| slide.contains(&draw.0)),
+                    "{draw:?} was drawn during a slide: {drawn:?}"
                 );
             }
             assert!(
