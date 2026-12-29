@@ -18,9 +18,9 @@ use theme::layout::panel;
 use theme::tokens::icon_button;
 
 use super::history_model::{
-    DAY_HEADER, HistoryIndex, HistoryItem, HistoryLayout, ROW_HEIGHT, RowMenuItem, RowSelection,
-    all_rows, cleared, history_row_menu, host_label, moved_cursor, searched_rows, shown_rows,
-    time_label, toggled_cursor, toggled_row, without_rows,
+    DAY_HEADER, HistoryIndex, HistoryLayout, ROW_HEIGHT, RowMenuItem, RowSelection, all_rows,
+    cleared, history_row_menu, host_label, moved_cursor, searched_rows, shown_rows, time_label,
+    toggled_cursor, toggled_row, without_rows,
 };
 use super::links::{OpenAllMode, OpenMode, open_links, open_mode_for, open_url};
 use super::shell::{PAGE_WIDTH, page_frame_with, page_header};
@@ -38,7 +38,7 @@ use crate::primitives::list::{self, ListRowState, Row, group};
 use crate::primitives::sheets::{dialog_actions, dialog_title};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::{SheetSize, space};
-use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, sections::Place, virtual_list};
 use crate::window::chrome::Chrome;
 
 type OptionToggle = Box<dyn Fn(bool, &mut App)>;
@@ -198,7 +198,6 @@ pub struct HistoryUi {
     pub dialog_focus: FocusHandle,
     pub list_key: SharedString,
     pub scroll: ScrollHandle,
-    pub items_revision: u64,
     pub index: HistoryIndex,
     pub last_query: Option<String>,
     pub layout: Rc<HistoryLayout>,
@@ -243,7 +242,6 @@ impl HistoryUi {
             dialog_focus: cx.focus_handle(),
             list_key,
             scroll,
-            items_revision: 0,
             index: HistoryIndex::default(),
             last_query: None,
             layout: Rc::new(HistoryLayout::default()),
@@ -309,7 +307,7 @@ impl HistoryUi {
     }
 
     fn cursor_key(&self) -> Option<SharedString> {
-        self.cursor_row.map(row_key)
+        self.cursor_row.map(|at| Place::Row(at).key().into())
     }
 
     fn reveal_cursor(&self) {
@@ -524,7 +522,6 @@ impl RenderOnce for HistoryPage {
                 };
                 ui.layout = layout;
                 ui.set_selection(next_selection);
-                ui.items_revision = ui.items_revision.wrapping_add(1);
                 ui.last_query = Some(query.clone());
             });
         }
@@ -626,7 +623,7 @@ impl RenderOnce for HistoryPage {
             .size_full()
             .into_any_element()
         } else {
-            history_list(&ctx, state)
+            history_list(&ctx, state, window.scale_factor())
         };
         let menu = state.menu.clone().map(|menu| row_menu(&ctx, menu));
         let dialog = state.clear.clone().map(|dialog| {
@@ -654,22 +651,9 @@ impl RenderOnce for HistoryPage {
     }
 }
 
-fn row_key(at: usize) -> SharedString {
-    SharedString::from(format!("row:{at}"))
-}
-
-fn virtual_item(item: &HistoryItem) -> VirtualItem {
-    match item {
-        HistoryItem::Day(day) => {
-            VirtualItem::header(SharedString::from(format!("day:{day}")), DAY_HEADER)
-        }
-        HistoryItem::Row(at) => VirtualItem::new(row_key(*at), ROW_HEIGHT),
-    }
-}
-
-fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
-    let layout = Rc::clone(&state.layout);
-    let item_layout = Rc::clone(&state.layout);
+fn history_list(ctx: &Ctx, state: &HistoryUi, display: f32) -> AnyElement {
+    let layout = &state.layout;
+    let sections = layout.sections().drawn_on(display);
     let selection = RowView {
         selection: Rc::clone(&state.selection),
         hovered: state.hovered.clone(),
@@ -679,15 +663,13 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
     let dismiss = ctx.clone();
     let scrolled = ctx.ui.clone();
     let rows = virtual_list(state.list_key.clone(), &state.scroll)
-        .items_with(state.items_revision, layout.items.len(), move |index| {
-            virtual_item(&item_layout.items[index])
-        })
+        .sections(sections.clone())
         .small_list_rows(0)
         .overscan(ROW_HEIGHT)
         .keep(state.cursor_key())
-        .render(|index, _| match layout.items.get(index) {
-            Some(HistoryItem::Day(day)) => day_header(&layout.days[*day], &ctx.p),
-            Some(HistoryItem::Row(at)) => history_row(ctx, &layout, *at, &selection),
+        .render(|index, _| match sections.place(index) {
+            Some(Place::Header(day)) => day_header(day, &layout.days[day], &ctx.p),
+            Some(Place::Row(at)) => history_row(ctx, layout, at, &selection),
             None => div().into_any_element(),
         });
     div()
@@ -746,8 +728,9 @@ fn dismiss_selection(ctx: &Ctx, cx: &mut App) {
     });
 }
 
-fn day_header(label: &str, p: &Palette) -> AnyElement {
+fn day_header(day: usize, label: &str, p: &Palette) -> AnyElement {
     div()
+        .debug_selector(move || format!("history-day-{day}"))
         .w_full()
         .flex()
         .justify_center()
