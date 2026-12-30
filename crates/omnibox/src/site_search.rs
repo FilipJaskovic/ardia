@@ -447,11 +447,16 @@ fn find_scope_with_hosts(
         if by_label && let Some(own) = find_custom_label_scope(&t, &host, sources) {
             return Some(own);
         }
-        let subdomain = host
-            .strip_suffix(s.host)
-            .is_some_and(|prefix| prefix.ends_with('.'));
-        if s.host == host || subdomain || s.keyword == Some(t.as_str()) || by_label {
-            return Some(popular_scope(s));
+        let below = |host: &str| {
+            host.strip_suffix(s.host)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+        };
+        if s.host == host || below(&host) || s.keyword == Some(t.as_str()) || by_label {
+            let searched = super::engines::template_host(s.url);
+            let own = below(&searched)
+                .then(|| find_custom_host_scope(&searched, sources))
+                .flatten();
+            return own.or_else(|| Some(popular_scope(s)));
         }
     }
     if let Some(scope) = find_custom_label_scope(&t, &host, sources) {
@@ -1323,6 +1328,28 @@ mod tests {
         let s = sources_with_sites(&engines, &maps, &[]);
         let offered = offered_site_search("maps", "", &s);
         assert_eq!(offered.map(|s| s.name), Some("Google Maps".into()));
+    }
+
+    #[test]
+    fn a_saved_search_on_the_address_a_built_in_site_searches_wins() {
+        let engines = built_in_engines();
+        let own = |url: &str| CustomSiteSearch {
+            url: url.into(),
+            ..site_search("mine", "own")
+        };
+        let saved = [
+            own("https://open.spotify.com/search/%s/tracks"),
+            own("https://www.google.com/search?q=%s"),
+        ];
+        let s = sources_with_sites(&engines, &saved, &[]);
+        for typed in ["spotify", "spotify.com", "open.spotify.com"] {
+            let offered = offered_site_search(typed, "", &s).expect(typed);
+            assert_eq!(offered.url, saved[0].url, "{typed}");
+        }
+        for typed in ["maps", "maps.google.com"] {
+            let offered = offered_site_search(typed, "", &s).expect(typed);
+            assert_eq!(offered.name, "Google Maps", "{typed}");
+        }
     }
 
     #[test]
