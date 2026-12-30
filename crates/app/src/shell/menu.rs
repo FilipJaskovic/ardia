@@ -28,7 +28,7 @@ struct MenuSyncKey {
 pub(super) struct PendingMenu {
     tab: Option<state::TabId>,
     timer: Fuse<gpui::Task<()>>,
-    held_since: Option<std::time::Instant>,
+    since: std::time::Instant,
 }
 
 impl Shell {
@@ -47,9 +47,8 @@ impl Shell {
                 let Some(left) = ui::window::hover_hold::sidebar_slide_remaining() else {
                     return true;
                 };
-                let now = ui::sidebar::motion_clock::now();
-                let held_since = *pending.held_since.get_or_insert(now);
-                let held = now.saturating_duration_since(held_since);
+                let held =
+                    ui::sidebar::motion_clock::now().saturating_duration_since(pending.since);
                 if held >= LONGEST_WAIT {
                     return true;
                 }
@@ -73,7 +72,7 @@ impl Shell {
         self.menus.pending = Some(PendingMenu {
             tab: key.active_tab.clone(),
             timer: cx.background_executor().timer(delay).fuse(),
-            held_since: None,
+            since: ui::sidebar::motion_clock::now(),
         });
         false
     }
@@ -96,7 +95,7 @@ impl Shell {
             self.menus.pending = Some(PendingMenu {
                 tab: key.active_tab.clone(),
                 timer: cx.background_executor().timer(wait).fuse(),
-                held_since: None,
+                since: ui::sidebar::motion_clock::now(),
             });
         }
         true

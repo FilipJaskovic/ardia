@@ -154,11 +154,7 @@ fn a_sidebar_that_keeps_moving_holds_the_menu_for_a_second_at_most(cx: &mut gpui
     };
     let installed = (0..60).find(|at| turn(&mut shell, true, *at));
     let waited = step * installed.expect("the menu never caught up");
-    assert!(waited >= crate::dock_draws::LONGEST_WAIT, "{waited:?}");
-    assert!(
-        waited <= crate::dock_draws::LONGEST_WAIT + step,
-        "{waited:?}"
-    );
+    assert_eq!(waited, crate::dock_draws::LONGEST_WAIT);
     shell.menus.pending = None;
     let still = (0..60).find(|at| turn(&mut shell, *at < 2, *at));
     assert!(step * still.unwrap() <= motion::PEEK_MOVE.0 + step * 4);
