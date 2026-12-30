@@ -5231,6 +5231,7 @@ impl BrowserWindowView {
         } else {
             layout.lights_alpha(strip_cover)
         };
+        let alpha = if alpha <= 0.01 { 0.0 } else { alpha };
         let origin = layout
             .shown_lights(strip_cover)
             .filter(|_| alpha > 0.0)

@@ -4,7 +4,7 @@ use gpui::TestAppContext;
 use state::model::EffectiveLayout;
 use state::settings::SettingsPatch;
 
-use super::support::{Browser, SteppedClock};
+use super::support::{Browser, InWindow, SteppedClock};
 use crate::msg::Msg;
 use crate::sidebar::edge_peek::PEEK_CLOSE_DEBOUNCE;
 use crate::sidebar::motion_clock;
@@ -70,6 +70,36 @@ fn hidden_field_sidebar(cx: &mut TestAppContext) -> Browser {
 }
 
 #[gpui::test]
+fn window_buttons_leave_the_window_before_they_are_too_faint_to_see(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let _platform = super::support::DrawnPlatform::on(cx, state::platform::Platform::Mac);
+    let browser = Browser::open(cx);
+    browser.patch(cx, SettingsPatch::new().set("sidebarWidth", 260));
+    browser.redraw(cx);
+    browser.keys(cx, "cmd-s");
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        motion_clock::advance(Duration::from_millis(1));
+        browser.redraw(cx);
+        cx.in_window(browser.handle.into(), |_, window, _| {
+            let (origin, alpha) = window.rendered_scene().traffic_lights.expect("lights");
+            assert!(
+                alpha == 0. || f64::from(alpha) >= 0.01,
+                "{alpha} after {seen:?}"
+            );
+            let parked = f32::from(origin.x) < -theme::layout::lights::REACH;
+            assert_eq!(parked, alpha == 0., "{alpha} at {origin:?}");
+            seen.push(alpha);
+        });
+    }
+    assert!(
+        seen.iter().any(|alpha| *alpha > 0. && *alpha < 1.),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last(), Some(&0.));
+}
+
+#[gpui::test]
 fn field_sidebar_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let _platform = super::support::DrawnPlatform::on(cx, state::platform::Platform::Mac);
@@ -79,7 +109,7 @@ fn field_sidebar_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mu
 }
 
 fn check_field_sidebar_peek(cx: &mut TestAppContext, side: &str) {
-    use super::support::{InWindow, MacGlass, near};
+    use super::support::{MacGlass, near};
     use crate::window::caption_buttons::{LIGHT, LIGHT_PITCH};
     use theme::layout::lights;
 

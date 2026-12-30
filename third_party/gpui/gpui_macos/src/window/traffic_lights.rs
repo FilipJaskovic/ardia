@@ -15,11 +15,12 @@ const FRAME_DID_CHANGE: &str = "NSViewFrameDidChangeNotification";
 #[derive(Default)]
 pub(super) struct TrafficLightFade {
     using_layers: bool,
+    hidden: bool,
 }
 
 impl TrafficLightFade {
     pub(super) fn is_active(&self) -> bool {
-        self.using_layers
+        self.using_layers && !self.hidden
     }
 
     pub(super) fn adopt(&mut self) {
@@ -37,12 +38,31 @@ impl TrafficLightFade {
 
     pub(super) fn apply(&mut self, buttons: [&NSView; 3], alpha: f64, moving: bool) {
         const HIT_TEST_ALPHA: f64 = 0.01;
-        let fade = moving && (HIT_TEST_ALPHA..1.0).contains(&alpha);
+        self.hidden = alpha < HIT_TEST_ALPHA;
+        let fade = moving && alpha < 1.0;
         let sync = std::mem::take(&mut self.using_layers);
         for button in buttons {
-            self.using_layers |= apply_alpha(button, alpha, fade, sync);
+            self.using_layers |= if self.hidden {
+                hide_layer(button)
+            } else {
+                apply_alpha(button, alpha, fade, sync)
+            };
         }
     }
+}
+
+fn hide_layer(button: &NSView) -> bool {
+    let layer: Option<Retained<CALayer>> = unsafe { objc2::msg_send![button, layer] };
+    let shown = layer.as_ref().is_some_and(|layer| layer.opacity() != 0.0);
+    if shown || button.alphaValue() != 1.0 {
+        super::liquid_glass::with_disabled_actions(|| {
+            button.setAlphaValue(1.0);
+            if let Some(layer) = &layer {
+                layer.setOpacity(0.0);
+            }
+        });
+    }
+    layer.is_some()
 }
 
 fn apply_alpha(button: &NSView, alpha: f64, fade: bool, sync: bool) -> bool {
@@ -275,17 +295,23 @@ mod tests {
         fade.apply(buttons, 0.5, true);
         assert!(buttons.iter().all(|view| view.alphaValue() == 0.5));
         assert!(!fade.is_active());
+        fade.apply(buttons, 0., true);
+        assert!(buttons.iter().all(|view| view.alphaValue() == 1.));
+        assert!(!fade.is_active());
         let layers: [Retained<CALayer>; 3] = buttons.map(|view| {
             view.setWantsLayer(true);
             unsafe { objc2::msg_send![view, layer] }
         });
         for (alpha, moving, native) in [
-            (0., true, 0.),
+            (0.75, false, 0.75),
             (0.25, true, 0.25),
-            (0.75, true, 0.75),
-            (0.25, true, 0.25),
-            (0., true, 0.),
-            (0.5, true, 0.5),
+            (0., true, 1.),
+            (0.25, true, 1.),
+            (0., false, 1.),
+            (0.5, true, 1.),
+            (0.5, false, 0.5),
+            (0., false, 1.),
+            (0., false, 1.),
             (1., true, 1.),
             (0.25, true, 1.),
             (0.75, true, 1.),
@@ -295,7 +321,7 @@ mod tests {
             fade.apply(buttons, alpha, moving);
             assert!(buttons.iter().all(|view| view.alphaValue() == native));
             assert!(layers.iter().all(|layer| layer.opacity() == alpha as f32));
-            assert_eq!(fade.is_active(), moving && native != alpha);
+            assert_eq!(fade.is_active(), alpha > 0. && native != alpha);
         }
         fade.apply(buttons, 0., true);
         restore_alphas(buttons, [1.; 3]);

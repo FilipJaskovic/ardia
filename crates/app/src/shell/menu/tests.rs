@@ -118,6 +118,54 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
 }
 
 #[gpui::test]
+fn a_sidebar_that_keeps_moving_holds_the_menu_for_a_second_at_most(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use futures::{FutureExt as _, future::FusedFuture as _};
+    use std::time::Duration;
+    use ui::sidebar::motion_clock;
+    use ui::window::{hover_hold, motion};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(0);
+    let mut shell = super::Shell::new(world.app.clone(), super::ShellMode::Hosted);
+    let state = world.app.store().snapshot();
+    let window = state.window_order[0].clone();
+    let key = shell.menu_sync_key(0, &state);
+    motion_clock::step_by_hand();
+    let dock = motion::Motion::rest(0.0);
+    let mut peek = motion::Motion::rest(0.0);
+    let step = Duration::from_millis(50);
+    let mut turn = |shell: &mut super::Shell, slides: bool, at: u32| {
+        let now = motion_clock::now();
+        if slides && at.is_multiple_of(2) {
+            let target = if at.is_multiple_of(4) { 1.0 } else { 0.0 };
+            peek.go(target, motion::PEEK_MOVE.0, motion::PEEK_MOVE.1, now);
+        }
+        hover_hold::note_slides(window.as_str(), &dock, &peek, now);
+        let idle = cx.update(|cx| shell.menu_idle(&key, &state, cx));
+        motion_clock::advance(step);
+        cx.executor().advance_clock(step);
+        if let Some(pending) = &mut shell.menus.pending
+            && !pending.timer.is_terminated()
+        {
+            let _ = (&mut pending.timer).now_or_never();
+        }
+        idle
+    };
+    let installed = (0..60).find(|at| turn(&mut shell, true, *at));
+    let waited = step * installed.expect("the menu never caught up");
+    assert!(waited >= crate::dock_draws::LONGEST_WAIT, "{waited:?}");
+    assert!(
+        waited <= crate::dock_draws::LONGEST_WAIT + step,
+        "{waited:?}"
+    );
+    shell.menus.pending = None;
+    let still = (0..60).find(|at| turn(&mut shell, *at < 2, *at));
+    assert!(step * still.unwrap() <= motion::PEEK_MOVE.0 + step * 4);
+    motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn hosted_menu_restores_option_shortcuts_when_no_page_can_receive_keys(
     cx: &mut gpui::TestAppContext,
 ) {

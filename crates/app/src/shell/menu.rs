@@ -1,3 +1,4 @@
+use crate::dock_draws::LONGEST_WAIT;
 use crate::host_window::{SLIDE_RECHECK, slide_recheck_after};
 use crate::shell::{App, AppCoordinator, MenuCommand, Shell, ShellMode, WakeReceiver, WindowId};
 use futures::FutureExt as _;
@@ -27,6 +28,7 @@ struct MenuSyncKey {
 pub(super) struct PendingMenu {
     tab: Option<state::TabId>,
     timer: Fuse<gpui::Task<()>>,
+    held_since: Option<std::time::Instant>,
 }
 
 impl Shell {
@@ -45,8 +47,15 @@ impl Shell {
                 let Some(left) = ui::window::hover_hold::sidebar_slide_remaining() else {
                     return true;
                 };
+                let now = ui::sidebar::motion_clock::now();
+                let held_since = *pending.held_since.get_or_insert(now);
+                let held = now.saturating_duration_since(held_since);
+                if held >= LONGEST_WAIT {
+                    return true;
+                }
                 telemetry::counts::count("menu_syncs_held_for_sidebar_slides");
-                pending.timer = cx.background_executor().timer(left + MENU_DEBOUNCE).fuse();
+                let wait = (left + MENU_DEBOUNCE).min(LONGEST_WAIT - held);
+                pending.timer = cx.background_executor().timer(wait).fuse();
                 return false;
             }
             Some(_) => true,
@@ -64,6 +73,7 @@ impl Shell {
         self.menus.pending = Some(PendingMenu {
             tab: key.active_tab.clone(),
             timer: cx.background_executor().timer(delay).fuse(),
+            held_since: None,
         });
         false
     }
@@ -86,6 +96,7 @@ impl Shell {
             self.menus.pending = Some(PendingMenu {
                 tab: key.active_tab.clone(),
                 timer: cx.background_executor().timer(wait).fuse(),
+                held_since: None,
             });
         }
         true

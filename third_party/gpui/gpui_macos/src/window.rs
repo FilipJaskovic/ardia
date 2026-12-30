@@ -1062,7 +1062,9 @@ impl MacWindowState {
 
     fn fade_traffic_lights(&mut self) {
         self.sync_sharing_indicator();
-        if self.traffic_light_frames.is_none() && self.holds_traffic_lights_for_sheet() {
+        if (self.traffic_light_frames.is_none() || self.traffic_light_alpha == 0.0)
+            && self.holds_traffic_lights_for_sheet()
+        {
             return;
         }
         let Some(buttons) = self.traffic_light_buttons() else {
