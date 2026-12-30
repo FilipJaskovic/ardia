@@ -5958,7 +5958,6 @@ impl BrowserWindowView {
         let stationary = sidebar_moving
             && !root_replaced
             && !sweeping
-            && !ui.a11y_active
             && !cx.has_active_drag()
             && !overlay_occludes
             && ui.rename.is_none()
